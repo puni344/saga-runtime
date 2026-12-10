@@ -3,6 +3,8 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { Store } = require('./store');
+const { assertPersistenceAdapter } = require('./persistence/contract');
+const { validateProviderAdapter } = require('./rail-contract');
 const { PaymentRailSimulator } = require('./rail');
 const { scenarios } = require('./saga');
 const { MockRiskAnalyzer, LLMRiskAnalyzer } = require('./ai/risk-analyzer');
@@ -16,8 +18,9 @@ const port = process.env.PORT || 3000;
 const dataDir = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
 
-const rail = new PaymentRailSimulator();
+const rail = validateProviderAdapter(new PaymentRailSimulator());
 const store = new Store(path.join(dataDir, 'sagas.db'), rail);
+const adapter = assertPersistenceAdapter(store.asAsync());
 const riskAnalyzer = process.env.AI_API_KEY ? new LLMRiskAnalyzer() : new MockRiskAnalyzer();
 
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
@@ -54,41 +57,49 @@ function rawBody(req, maxBytes = 1 << 20) {
 
 const server = http.createServer(async (req, res) => {
   try {
-    if (req.url === '/api/health') return send(res, 200, { ok: true, service: 'saga-runtime', version: '3.0' });
+    if (req.url === '/api/health') {
+      const hc = await adapter.healthCheck();
+      if (!hc.ok) return send(res, 503, { ok: false, service: 'saga-runtime', version: '3.0', error: hc.error });
+      return send(res, 200, { ok: true, service: 'saga-runtime', version: '3.0' });
+    }
     if (req.url === '/api/scenarios') return send(res, 200, Object.values(scenarios));
     if (req.method === 'POST' && req.url === '/api/begin') {
       const { idempotencyKey, amount, scenario } = await body(req);
-      const result = await store.withLock('__begin_' + (idempotencyKey || ''), () => store.begin(idempotencyKey, Number(amount), scenario));
+      const result = await adapter.withLock('__begin_' + (idempotencyKey || ''), () => adapter.begin(idempotencyKey, Number(amount), scenario));
       return send(res, 200, result);
     }
     if (req.method === 'POST' && req.url === '/api/attempt') {
       const { sagaId } = await body(req);
-      const engine = store.load(sagaId);
+      const engine = await adapter.load(sagaId);
       if (!engine) return send(res, 404, { error: 'Saga not found' });
-      const result = await store.withLock(sagaId, () => engine.attempt());
+      const result = await adapter.withLock(sagaId, () => engine.attempt());
       return send(res, 200, result);
     }
     if (req.method === 'POST' && req.url === '/api/reconcile') {
       const { sagaId } = await body(req);
-      const engine = store.load(sagaId);
+      const engine = await adapter.load(sagaId);
       if (!engine) return send(res, 404, { error: 'Saga not found' });
-      const result = await store.withLock(sagaId, () => engine.reconcile());
-      store.save(engine);
+      await adapter.withLock(sagaId, async () => {
+        await engine.reconcileAsync();
+        await adapter.save(engine);
+      });
       return send(res, 200, engine.toResult());
     }
     if (req.method === 'POST' && req.url === '/api/retry') {
       const { sagaId } = await body(req);
-      const engine = store.load(sagaId);
+      const engine = await adapter.load(sagaId);
       if (!engine) return send(res, 404, { error: 'Saga not found' });
-      const result = await store.withLock(sagaId, () => engine.retry());
+      const result = await adapter.withLock(sagaId, () => engine.retry());
       return send(res, 200, result);
     }
     if (req.method === 'POST' && req.url === '/api/compensate') {
       const { sagaId, reason } = await body(req);
-      const engine = store.load(sagaId);
+      const engine = await adapter.load(sagaId);
       if (!engine) return send(res, 404, { error: 'Saga not found' });
-      await store.withLock(sagaId, () => engine.compensate(reason || 'manual compensation'));
-      store.save(engine);
+      await adapter.withLock(sagaId, async () => {
+        await engine.compensateAsync(reason || 'manual compensation');
+        await adapter.save(engine);
+      });
       return send(res, 200, engine.toResult());
     }
     if (req.method === 'POST' && req.url === '/api/simulate') {
@@ -103,7 +114,9 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, await engine.benchmark(Number(n) || 100, Number(seed) || 42));
     }
     if (req.method === 'GET' && req.url === '/api/sagas') {
-      return send(res, 200, store.list().map(id => store.load(id).toResult()));
+      const ids = await adapter.list();
+      const loaded = await Promise.all(ids.map(id => adapter.load(id)));
+      return send(res, 200, loaded.filter(Boolean).map(e => e.toResult()));
     }
     if (req.method === 'POST' && req.url === '/api/analyze') {
       const { instruction, amount, context } = await body(req);
@@ -141,27 +154,29 @@ const server = http.createServer(async (req, res) => {
         paymentFacts: decision.paymentFacts,
         verificationRequirements: decision.verificationRequirements || []
       };
-      const result = await store.withLock('__begin_' + idempotencyKey, () => store.begin(idempotencyKey, numAmount, scenario || 'clean', { riskFlag: decision.riskFlag, review, context: contextData }));
+      const result = await adapter.withLock('__begin_' + idempotencyKey, () => adapter.begin(idempotencyKey, numAmount, scenario || 'clean', { riskFlag: decision.riskFlag, review, context: contextData }));
       if (result.duplicate) return send(res, 200, { ai: aiResult, policy: decision, saga: result });
-      const engine = store.load(result.sagaId);
+      const engine = await adapter.load(result.sagaId);
       if (decision.decision === 'REVIEW') {
         // AI interpretation raised verification gates: money stays locked until a
         // human/verifier clears them. No payment is created.
         return send(res, 200, { ai: aiResult, policy: decision, saga: engine.toResult() });
       }
-      const sagaResult = await store.withLock(result.sagaId, () => engine.attempt());
+      const sagaResult = await adapter.withLock(result.sagaId, () => engine.attempt());
       return send(res, 200, { ai: aiResult, policy: decision, saga: sagaResult });
     }
     if (req.method === 'GET' && req.url === '/api/reviews') {
-      const reviews = store.list().map(id => store.load(id).toResult()).filter(saga => saga.review && saga.review.status === 'PENDING');
+      const ids = await adapter.list();
+      const loaded = await Promise.all(ids.map(id => adapter.load(id)));
+      const reviews = loaded.filter(Boolean).map(e => e.toResult()).filter(saga => saga.review && saga.review.status === 'PENDING');
       return send(res, 200, reviews);
     }
     if (req.method === 'POST' && req.url === '/api/review') {
       const { sagaId, decision: reviewAction } = await body(req);
-      const engine = store.load(sagaId);
+      const engine = await adapter.load(sagaId);
       if (!engine) return send(res, 404, { error: 'Saga not found' });
       if (reviewAction !== 'approve' && reviewAction !== 'deny') return send(res, 400, { error: 'decision must be approve or deny' });
-      const result = await store.withLock(sagaId, () => engine.resolveReview(reviewAction));
+      const result = await adapter.withLock(sagaId, () => engine.resolveReviewAsync(reviewAction));
       return send(res, 200, { ...result, saga: engine.toResult() });
     }
     if (req.method === 'POST' && req.url === '/api/evaluate') {
@@ -184,18 +199,18 @@ const server = http.createServer(async (req, res) => {
       try { payload = JSON.parse(raw.toString('utf8')); } catch { return send(res, 400, { error: 'INVALID_JSON' }); }
       if (!payload.eventId || !payload.providerPaymentId || !payload.status) return send(res, 400, { error: 'EVENT_MISSING_FIELDS' });
 
-      const sagaId = store.findSagaByProviderPaymentId(payload.providerPaymentId);
+      const sagaId = await adapter.findSagaByProviderPaymentId(payload.providerPaymentId);
       if (!sagaId) {
-        const recorded = store.hasEvent(payload.eventId);
-        store.recordEvent({ eventId: payload.eventId, providerPaymentId: payload.providerPaymentId, eventType: payload.type || 'payment', receivedAt: payload.receivedAt, signature: req.headers['x-webhook-signature'] });
+        const recorded = await adapter.hasEvent(payload.eventId);
+        await adapter.recordEvent({ eventId: payload.eventId, providerPaymentId: payload.providerPaymentId, eventType: payload.type || 'payment', receivedAt: payload.receivedAt, signature: req.headers['x-webhook-signature'] });
         return send(res, 200, { status: 'accepted', applied: false, reason: recorded ? 'DUPLICATE_EVENT' : 'UNKNOWN_PAYMENT', eventId: payload.eventId });
       }
-      const engine = store.load(sagaId);
-      const result = await store.withLock(sagaId, () => engine.applyEvent({ ...payload, signature: req.headers['x-webhook-signature'] }));
+      const engine = await adapter.load(sagaId);
+      const result = await adapter.withLock(sagaId, () => engine.applyEventAsync({ ...payload, signature: req.headers['x-webhook-signature'] }));
       return send(res, 200, { status: 'accepted', ...result, sagaId });
     }
     if (req.method === 'GET' && req.url === '/api/events') {
-      return send(res, 200, { events: store.listEvents() });
+      return send(res, 200, { events: await adapter.listEvents() });
     }
     const clean = req.url.split('?')[0];
     const file = clean === '/' ? path.join(root, 'index.html') : path.join(root, clean);
@@ -206,4 +221,17 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(port, () => console.log(`Saga Runtime v3 running on http://localhost:${port}`));
-module.exports = { server, store, rail };
+
+function shutdown(signal) {
+  server.close(() => {
+    Promise.resolve(adapter.close()).finally(() => process.exit(0));
+  });
+  setTimeout(() => process.exit(1), 3000).unref();
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+if (typeof process.send === 'function') {
+  process.on('message', (msg) => { if (msg === 'shutdown') shutdown('IPC'); });
+}
+
+module.exports = { server, store, adapter, rail };

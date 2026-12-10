@@ -96,7 +96,19 @@ class SagaEngine {
     this._log('STATE_TRANSITION', { to: next, why });
   }
 
-  _persist() { if (this.store) this.store.save(this); }
+  _persist() {
+    if (!this.store) return;
+    const res = this.store.save(this);
+    if (res && typeof res.then === 'function') {
+      throw new Error('ASYNC_STORE_REQUIRES_ASYNC_METHOD: use async saga methods with an async persistence adapter');
+    }
+  }
+
+  async _persistAsync() {
+    if (!this.store) return;
+    const res = this.store.save(this);
+    if (res && typeof res.then === 'function') await res;
+  }
 
   createPayment() {
     if (!this.rail) throw new Error('NO_PAYMENT_RAIL');
@@ -151,23 +163,25 @@ class SagaEngine {
     this._transition('SUCCEEDED', 'ledger committed exactly once');
   }
 
-  reconcile() {
+  _prepareReconcile() {
     if (!['EXTERNAL_UNKNOWN', 'RECONCILING'].includes(this.state)) {
       this._log('RECONCILE_SKIPPED', { reason: 'state is ' + this.state + ', not reconcilable' });
-      return;
+      return false;
     }
     if (this.rail) this.rail._failMode = 'none';
     if (this.state === 'EXTERNAL_UNKNOWN') {
       this._transition('RECONCILING', 'external truth must be resolved');
-      // A crash after this checkpoint but before the local outcome is written is resumable.
-      this._persist();
+      return 'checkpoint';
     }
+    return 'ready';
+  }
+
+  _finishReconcile() {
     const result = this.rail.getPaymentStatus(this.paymentId);
     if ((this.scenario === 'crash_during_reconciliation' || this.faultPoint === 'during_reconciliation') && !this.reconciliationCrashSimulated) {
       this.reconciliationCrashSimulated = true;
       this._log('RECONCILE_CRASH_SIMULATED', { paymentId: this.paymentId, externalStatus: result.status });
-      this._persist();
-      return;
+      return 'crash_simulated';
     }
     if (result.status === 'SUCCEEDED') {
       this.external.status = 'SUCCEEDED';
@@ -181,9 +195,25 @@ class SagaEngine {
       this._transition('EXTERNAL_UNKNOWN', 'external state still unresolved');
       this._log('RECONCILE_UNRESOLVED', { paymentId: this.paymentId, externalStatus: result.status });
     }
+    return 'done';
   }
 
-  applyEvent(event) {
+  reconcile() {
+    const prep = this._prepareReconcile();
+    if (!prep) return;
+    if (prep === 'checkpoint') this._persist();
+    if (this._finishReconcile() === 'crash_simulated') this._persist();
+  }
+
+  async reconcileAsync() {
+    const prep = this._prepareReconcile();
+    if (!prep) return;
+    if (prep === 'checkpoint') await this._persistAsync();
+    this._finishReconcile();
+    await this._persistAsync();
+  }
+
+  _buildEventRecord(event) {
     const evt = {
       eventId: event.eventId,
       providerPaymentId: this.providerPaymentId || event.providerPaymentId,
@@ -193,18 +223,14 @@ class SagaEngine {
       signature: event.signature || null
     };
     if (!evt.eventId) throw new Error('EVENT_ID_REQUIRED');
-    if (!this.providerPaymentId || event.providerPaymentId !== this.providerPaymentId) {
-      return { applied: false, reason: 'PAYMENT_MISMATCH', state: this.state, eventId: evt.eventId };
-    }
-    if (this.store && this.store.hasEvent(evt.eventId)) {
-      return { applied: false, reason: 'DUPLICATE_EVENT', state: this.state, eventId: evt.eventId };
-    }
+    return evt;
+  }
+
+  _applyEventFact(evt, event) {
     if (event.amount != null && Number(event.amount) !== Number(this.amount)) {
       this._pendingEvent = evt;
-      this._persist();
-      return { applied: false, reason: 'AMOUNT_MISMATCH', state: this.state, eventId: evt.eventId };
+      return { kind: 'AMOUNT_MISMATCH' };
     }
-
     // A webhook NEVER moves money. It records an external fact and lets the
     // existing reconcile path decide: the debit still flows through
     // commitLedger's paymentId de-duplication. A saga that already reached a
@@ -212,13 +238,13 @@ class SagaEngine {
     const applying = ['EXTERNAL_UNKNOWN', 'RECONCILING'].includes(this.state) &&
       (event.status === 'SUCCEEDED' || event.status === 'FAILED');
     this._pendingEvent = evt;
-    if (applying) {
-      if (this.rail.setPaymentStatus(this.providerPaymentId, event.status)) {
-        this._log('WEBHOOK_PAYMENT_FACT', { eventId: evt.eventId, providerPaymentId: evt.providerPaymentId, status: event.status });
-      }
-      this.reconcile();
+    if (applying && this.rail.setPaymentStatus(this.providerPaymentId, event.status)) {
+      this._log('WEBHOOK_PAYMENT_FACT', { eventId: evt.eventId, providerPaymentId: evt.providerPaymentId, status: event.status });
     }
-    this._persist();
+    return { kind: 'OK', applying };
+  }
+
+  _eventResponse(applying, evt) {
     return {
       applied: applying,
       reason: applying ? (this.state === 'SUCCEEDED' ? 'RECONCILED' : this.state === 'FAILED' ? 'RECONCILED_FAILED' : 'RECORDED') : 'STALE_EVENT',
@@ -228,10 +254,47 @@ class SagaEngine {
     };
   }
 
-  // Resolve the verification gate. ONLY this method opens the review — the AI
-  // that triggered the gate can never self-clear it. approve lets the saga
-  // proceed; deny terminates it before any money moves.
-  resolveReview(action, verifier = 'verifier:v1') {
+  applyEvent(event) {
+    const evt = this._buildEventRecord(event);
+    if (!this.providerPaymentId || event.providerPaymentId !== this.providerPaymentId) {
+      return { applied: false, reason: 'PAYMENT_MISMATCH', state: this.state, eventId: evt.eventId };
+    }
+    if (this.store) {
+      const has = this.store.hasEvent(evt.eventId);
+      if (has && typeof has.then === 'function') {
+        throw new Error('ASYNC_STORE_REQUIRES_ASYNC_METHOD: use applyEventAsync with an async persistence adapter');
+      }
+      if (has) return { applied: false, reason: 'DUPLICATE_EVENT', state: this.state, eventId: evt.eventId };
+    }
+    const step = this._applyEventFact(evt, event);
+    if (step.kind === 'AMOUNT_MISMATCH') {
+      this._persist();
+      return { applied: false, reason: 'AMOUNT_MISMATCH', state: this.state, eventId: evt.eventId };
+    }
+    if (step.applying) this.reconcile();
+    this._persist();
+    return this._eventResponse(step.applying, evt);
+  }
+
+  async applyEventAsync(event) {
+    const evt = this._buildEventRecord(event);
+    if (!this.providerPaymentId || event.providerPaymentId !== this.providerPaymentId) {
+      return { applied: false, reason: 'PAYMENT_MISMATCH', state: this.state, eventId: evt.eventId };
+    }
+    if (this.store && await Promise.resolve(this.store.hasEvent(evt.eventId))) {
+      return { applied: false, reason: 'DUPLICATE_EVENT', state: this.state, eventId: evt.eventId };
+    }
+    const step = this._applyEventFact(evt, event);
+    if (step.kind === 'AMOUNT_MISMATCH') {
+      await this._persistAsync();
+      return { applied: false, reason: 'AMOUNT_MISMATCH', state: this.state, eventId: evt.eventId };
+    }
+    if (step.applying) await this.reconcileAsync();
+    await this._persistAsync();
+    return this._eventResponse(step.applying, evt);
+  }
+
+  _applyResolveReview(action, verifier = 'verifier:v1') {
     if (!this.review || this.review.status !== 'PENDING') {
       return { applied: false, reason: 'NO_PENDING_REVIEW', state: this.state };
     }
@@ -241,15 +304,28 @@ class SagaEngine {
     if (this.review.status === 'DENIED') {
       this._transition('FAILED', 'review denied before money moved');
       this._log('REVIEW_DENIED', { requirements: this.review.requirements || [] });
-      this._persist();
       return { applied: true, state: this.state };
     }
     this._log('REVIEW_APPROVED', { requirements: this.review.requirements || [] });
-    this._persist();
     return { applied: true, state: this.state };
   }
 
-  compensate(reason) {
+  // Resolve the verification gate. ONLY this method opens the review — the AI
+  // that triggered the gate can never self-clear it. approve lets the saga
+  // proceed; deny terminates it before any money moves.
+  resolveReview(action, verifier = 'verifier:v1') {
+    const result = this._applyResolveReview(action, verifier);
+    if (result.applied) this._persist();
+    return result;
+  }
+
+  async resolveReviewAsync(action, verifier = 'verifier:v1') {
+    const result = this._applyResolveReview(action, verifier);
+    if (result.applied) await this._persistAsync();
+    return result;
+  }
+
+  _runCompensation(reason) {
     const debitEntries = this.ledger.entries.filter(e => e.kind === 'DEBIT');
     if (debitEntries.length === 1 && this.external.status === 'SUCCEEDED' && this.compensationCount === 0) {
       this._transition('COMPENSATING', reason);
@@ -259,13 +335,11 @@ class SagaEngine {
         if (refundResult.status === 'UNKNOWN') {
           this.external.status = 'UNKNOWN';
           this._transition('EXTERNAL_UNKNOWN', 'refund status unknown');
-          this._persist();
-          return;
+          return true;
         }
         if (refundResult.status !== 'REFUNDED') {
           this._transition('COMPENSATING', 'refund failed: ' + refundResult.status);
-          this._persist();
-          return;
+          return true;
         }
       }
       this.ledger.debit -= this.amount;
@@ -276,13 +350,24 @@ class SagaEngine {
       });
       this.external.status = 'REFUNDED';
       this._transition('REFUNDED', 'compensation recorded');
-      this._persist();
+      return true;
     } else if (this.compensationCount > 0) {
       this._log('COMPENSATE_DUPLICATE_BLOCKED', { reason: 'already compensated', compensationCount: this.compensationCount });
+      return false;
     } else {
       this._transition('COMPENSATING', reason);
       this._transition('FAILED', 'cannot compensate: no verified debit or external state');
+      return false;
     }
+  }
+
+  compensate(reason) {
+    if (this._runCompensation(reason)) this._persist();
+  }
+
+  async compensateAsync(reason) {
+    this._runCompensation(reason);
+    await this._persistAsync();
   }
 
   async attempt() {
@@ -293,12 +378,16 @@ class SagaEngine {
       this._log('REVIEW_PENDING_BLOCKS_MONEY', { requirements: this.review.requirements || [] });
       return this.toResult();
     }
+    if (this.review && this.review.status === 'DENIED') {
+      this._log('REVIEW_DENIED_BLOCKS_MONEY', { requirements: this.review.requirements || [] });
+      return this.toResult();
+    }
     if (this.state === 'CREATED') {
       this.createPayment();
       if (this.faultPoint === 'before_submit' && !this.faultSimulated) {
         this.faultSimulated = true;
         this._log('FAULT_BEFORE_SUBMIT_SIMULATED', { point: this.faultPoint });
-        this._persist();
+        await this._persistAsync();
         return this.toResult();
       }
     }
@@ -313,42 +402,47 @@ class SagaEngine {
         if (this.faultPoint === 'after_ack_before_local_commit' && !this.faultSimulated) {
           this.faultSimulated = true;
           this._log('FAULT_AFTER_ACK_BEFORE_COMMIT_SIMULATED', { point: this.faultPoint });
-          this._persist();
+          await this._persistAsync();
           return this.toResult();
         }
         this.commitLedger();
       }
-      this._persist();
+      await this._persistAsync();
       return this.toResult();
     }
     if (this.state === 'PROCESSING' && this.external.status === 'SUCCEEDED') {
       this.commitLedger();
-      this._persist();
+      await this._persistAsync();
       return this.toResult();
     }
     if (this.state === 'EXTERNAL_UNKNOWN') {
-      this.reconcile();
-      this._persist();
+      await this.reconcileAsync();
+      await this._persistAsync();
       return this.toResult();
     }
     if (this.state === 'RECONCILING') {
-      this.reconcile();
-      this._persist();
+      await this.reconcileAsync();
+      await this._persistAsync();
       return this.toResult();
     }
     if (this.state === 'SUCCEEDED' && this.scenario === 'refund_after_ledger' && this.compensationCount === 0) {
-      this.compensate('downstream failure after money movement');
-      this._persist();
+      await this.compensateAsync('downstream failure after money movement');
+      await this._persistAsync();
       return this.toResult();
     }
     return this.toResult();
   }
 
   async retry() {
+    if (this.review && this.review.status === 'DENIED') {
+      this._log('REVIEW_DENIED_BLOCKS_RETRY', { state: this.state });
+      await this._persistAsync();
+      return { allowed: false, reason: 'REVIEW_DENIED', saga: this.toResult() };
+    }
     if (this.state === 'EXTERNAL_UNKNOWN') {
       this.retriedUnsafe = true;
       this._log('NAIVE_RETRY_BLOCKED', { reason: 'EXTERNAL_STATE_UNRESOLVED', state: this.state });
-      this._persist();
+      await this._persistAsync();
       return { allowed: false, reason: 'EXTERNAL_STATE_UNRESOLVED', saga: this.toResult() };
     }
     this.retryCount++;

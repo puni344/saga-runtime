@@ -95,7 +95,7 @@ class LLMRiskAnalyzer extends RiskAnalyzer {
       return this._parseValidated(text);
     } catch (e) {
       clearTimeout(timer);
-      if (e && e.name === 'AbortError') { const err = new Error('timeout'); err.timedOut = true; throw err; }
+      if (e && e.name === 'AbortError') { const err = new Error('timeout'); err.name = 'AbortError'; err.timedOut = true; throw err; }
       throw e;
     }
   }
@@ -128,7 +128,7 @@ class LLMRiskAnalyzer extends RiskAnalyzer {
       return this._parseValidated(text);
     } catch (e) {
       clearTimeout(timer);
-      if (e && e.name === 'AbortError') { const err = new Error('timeout'); err.timedOut = true; throw err; }
+      if (e && e.name === 'AbortError') { const err = new Error('timeout'); err.name = 'AbortError'; err.timedOut = true; throw err; }
       throw e;
     }
   }
