@@ -2,10 +2,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { Store } = require('./store');
-const { assertPersistenceAdapter } = require('./persistence/contract');
-const { validateProviderAdapter } = require('./rail-contract');
-const { PaymentRailSimulator } = require('./rail');
+const { createPersistenceFromEnv } = require('./persistence/factory');
 const { scenarios } = require('./saga');
 const { MockRiskAnalyzer, LLMRiskAnalyzer } = require('./ai/risk-analyzer');
 const { validateAndEvaluatePolicy } = require('./ai/policy');
@@ -15,13 +12,12 @@ const { verify: verifyWebhookSignature } = require('./webhook');
 
 const root = path.join(__dirname, '..', 'static');
 const port = process.env.PORT || 3000;
-const dataDir = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
-if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
-
-const rail = validateProviderAdapter(new PaymentRailSimulator());
-const store = new Store(path.join(dataDir, 'sagas.db'), rail);
-const adapter = assertPersistenceAdapter(store.asAsync());
 const riskAnalyzer = process.env.AI_API_KEY ? new LLMRiskAnalyzer() : new MockRiskAnalyzer();
+
+let store = null;
+let adapter = null;
+let rail = null;
+let closePersistence = async () => {};
 
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 
@@ -233,11 +229,28 @@ const server = http.createServer(async (req, res) => {
   } catch (e) { send(res, mapErrorToStatus(e), { error: e instanceof SyntaxError ? 'INVALID_JSON' : e.message }); }
 });
 
-server.listen(port, () => console.log(`Saga Runtime v3 running on http://localhost:${port}`));
+async function start() {
+  const ctx = await createPersistenceFromEnv(process.env);
+  store = ctx.store;
+  adapter = ctx.adapter;
+  rail = ctx.rail;
+  closePersistence = ctx.close;
+  await new Promise((resolve) => {
+    server.listen(port, () => {
+      console.log(`Saga Runtime v3 (${ctx.backend}) running on http://localhost:${port}`);
+      resolve();
+    });
+  });
+}
+
+start().catch((err) => {
+  console.error('Saga Runtime failed to initialize persistence:', err.message);
+  process.exit(1);
+});
 
 function shutdown(signal) {
   server.close(() => {
-    Promise.resolve(adapter.close()).finally(() => process.exit(0));
+    Promise.resolve(closePersistence()).finally(() => process.exit(0));
   });
   setTimeout(() => process.exit(1), 3000).unref();
 }
@@ -247,4 +260,4 @@ if (typeof process.send === 'function') {
   process.on('message', (msg) => { if (msg === 'shutdown') shutdown('IPC'); });
 }
 
-module.exports = { server, store, adapter, rail };
+module.exports = { server, getStore: () => store, getAdapter: () => adapter, getRail: () => rail };

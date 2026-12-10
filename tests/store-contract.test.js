@@ -10,8 +10,11 @@ const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
 
 const { Store } = require('../src/store');
+const { PostgresStore } = require('../src/persistence/postgres-store');
 const { PaymentRailSimulator } = require('../src/rail');
+const { PostgresProviderRail } = require('../src/rail-durable');
 const { PERSISTENCE_ERRORS, assertPersistenceAdapter } = require('../src/persistence/contract');
+const { getTestDatabaseUrl, createIsolatedPgDatabase } = require('./helpers/pg-test');
 
 function runPersistenceContractTests(suiteName, createContext) {
   test(`${suiteName}: adapter implements full persistence contract and healthCheck`, async () => {
@@ -169,15 +172,46 @@ function runPersistenceContractTests(suiteName, createContext) {
       const delMissing = await ctx.adapter.delete('saga_nonexistent');
       assert.equal(delMissing.deleted, false);
 
-      // Direct SQLite oracle check: saga B's rail_payments row must remain untouched
-      if (ctx.dbPath) {
-        const db = new DatabaseSync(ctx.dbPath);
-        const payments = db.prepare('SELECT payment_id, amount FROM rail_payments').all();
-        db.close();
-        assert.equal(payments.length, 1);
-        assert.equal(payments[0].payment_id, eb.paymentId);
-        assert.equal(payments[0].amount, 2000);
-      }
+      // Direct database oracle check: saga B's rail_payments row must remain untouched
+      const payments = await ctx.inspectRailPayments();
+      assert.equal(payments.length, 1);
+      assert.equal(payments[0].payment_id, eb.paymentId);
+      assert.equal(Number(payments[0].amount), 2000);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test(`${suiteName}: concurrent begin() with identical idempotencyKey creates exactly one saga row`, async () => {
+    const ctx = await createContext();
+    try {
+      await ctx.adapter.init();
+      const [r1, r2] = await Promise.all([
+        ctx.adapter.begin('contract-race-begin', 1400, 'clean'),
+        ctx.adapter.begin('contract-race-begin', 1400, 'clean')
+      ]);
+      assert.equal(r1.sagaId, r2.sagaId);
+      assert.equal([r1.duplicate, r2.duplicate].filter(Boolean).length, 1);
+      assert.equal((await ctx.adapter.list()).length, 1);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  test(`${suiteName}: failed explicit CAS save leaves committed version and snapshot untouched`, async () => {
+    const ctx = await createContext();
+    try {
+      await ctx.adapter.init();
+      const { sagaId } = await ctx.adapter.begin('contract-bad-cas', 850, 'clean');
+      const engine = await ctx.adapter.load(sagaId);
+      engine.amount = 99999; // invalid overwrite attempt using wrong version
+      await assert.rejects(
+        () => ctx.adapter.save(engine, 99),
+        err => err.code === PERSISTENCE_ERRORS.CONCURRENT_ACCESS
+      );
+      const vs = await ctx.adapter.getVersionedSnapshot(sagaId);
+      assert.equal(vs.version, 1);
+      assert.equal(vs.snapshot.amount, 850);
     } finally {
       await ctx.cleanup();
     }
@@ -206,6 +240,14 @@ runPersistenceContractTests('AsyncSqliteAdapter', async () => {
   return {
     dbPath,
     adapter,
+    async inspectRailPayments() {
+      const db = new DatabaseSync(dbPath);
+      try {
+        return db.prepare('SELECT payment_id, amount FROM rail_payments').all();
+      } finally {
+        db.close();
+      }
+    },
     async openSecondAdapter() {
       const s2 = new Store(dbPath, new PaymentRailSimulator());
       extras.push(s2);
@@ -218,5 +260,40 @@ runPersistenceContractTests('AsyncSqliteAdapter', async () => {
     }
   };
 });
+
+const pgTestUrl = getTestDatabaseUrl();
+if (pgTestUrl) {
+  runPersistenceContractTests('PostgresStore', async () => {
+    const iso = await createIsolatedPgDatabase(pgTestUrl);
+    const rail = new PostgresProviderRail({ connectionString: iso.connectionString });
+    const store = new PostgresStore({ connectionString: iso.connectionString }, rail);
+    const extras = [];
+    return {
+      adapter: store,
+      async inspectRailPayments() {
+        const res = await iso.pool.query('SELECT payment_id, amount FROM rail_payments ORDER BY created_at');
+        return res.rows;
+      },
+      async openSecondAdapter() {
+        const r2 = new PostgresProviderRail({ connectionString: iso.connectionString });
+        const s2 = new PostgresStore({ connectionString: iso.connectionString }, r2);
+        await s2.init();
+        extras.push({ store: s2, rail: r2 });
+        return s2;
+      },
+      async cleanup() {
+        for (const x of extras) {
+          try { await x.store.close(); } catch {}
+          try { await x.rail.close(); } catch {}
+        }
+        try { await store.close(); } catch {}
+        try { await rail.close(); } catch {}
+        await iso.cleanup();
+      }
+    };
+  });
+} else {
+  test('PostgresStore contract tests require TEST_DATABASE_URL', { skip: 'TEST_DATABASE_URL not set' }, () => {});
+}
 
 module.exports = { runPersistenceContractTests };

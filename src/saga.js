@@ -132,16 +132,28 @@ class SagaEngine {
     this._transition('AUTHORIZED', 'order created on rail');
   }
 
-  submitPayment() {
-    this._transition('PROCESSING', 'submit external payment');
-    const result = this.rail.submitPayment(this.orderId, this.amount, this.idempotencyKey);
+  async createPaymentAsync() {
+    if (!this.rail) throw new Error('NO_PAYMENT_RAIL');
+    const order = typeof this.rail.createOrderAsync === 'function'
+      ? await this.rail.createOrderAsync(this.amount)
+      : this.rail.createOrder(this.amount);
+    this.orderId = order.orderId;
+    this.external.status = 'CREATED';
+    this._transition('AUTHORIZED', 'order created on rail');
+  }
+
+  _recordSubmitOutcome(result) {
     // Journal the attempt. Re-submitting the same idempotency key de-duplicates on
     // the rail to the SAME providerPaymentId / paymentAttemptId, which is exactly
     // what makes duplicate-submit and retry-after-timeout traceable: the journal
     // records every call, the ledger still commits exactly once.
+    const resolvedPid = result.providerPaymentId || result.paymentId || null;
+    if (resolvedPid) {
+      this.paymentId = result.paymentId || resolvedPid;
+    }
     this.paymentAttempts.push({
       paymentAttemptId: result.paymentAttemptId || require('./payment').paymentAttemptId(),
-      providerPaymentId: result.providerPaymentId || result.paymentId,
+      providerPaymentId: resolvedPid,
       amount: this.amount,
       status: result.status,
       submittedAt: _now()
@@ -161,7 +173,24 @@ class SagaEngine {
       this.external.status = 'FAILED';
       this.external.paymentId = result.paymentId;
       this._transition('FAILED', 'external payment failed');
+    } else if (result.status === 'REJECTED') {
+      this.external.status = 'REJECTED';
+      this._transition('FAILED', result.reason || 'external payment rejected');
     }
+  }
+
+  submitPayment() {
+    this._transition('PROCESSING', 'submit external payment');
+    const result = this.rail.submitPayment(this.orderId, this.amount, this.idempotencyKey);
+    this._recordSubmitOutcome(result);
+  }
+
+  async submitPaymentAsync() {
+    this._transition('PROCESSING', 'submit external payment');
+    const result = typeof this.rail.submitPaymentAsync === 'function'
+      ? await this.rail.submitPaymentAsync(this.orderId, this.amount, this.idempotencyKey)
+      : this.rail.submitPayment(this.orderId, this.amount, this.idempotencyKey);
+    this._recordSubmitOutcome(result);
   }
 
   commitLedger() {
@@ -190,8 +219,11 @@ class SagaEngine {
     return 'ready';
   }
 
-  _finishReconcile() {
-    const result = this.rail.getPaymentStatus(this.paymentId);
+  _applyReconcileResult(result) {
+    if (!this.paymentId && result && result.paymentId) {
+      this.paymentId = result.paymentId;
+      this.external.paymentId = result.paymentId;
+    }
     if ((this.scenario === 'crash_during_reconciliation' || this.faultPoint === 'during_reconciliation') && !this.reconciliationCrashSimulated) {
       this.reconciliationCrashSimulated = true;
       this._log('RECONCILE_CRASH_SIMULATED', { paymentId: this.paymentId, externalStatus: result.status });
@@ -212,6 +244,18 @@ class SagaEngine {
     return 'done';
   }
 
+  _finishReconcile() {
+    const result = this.rail.getPaymentStatus(this.paymentId);
+    return this._applyReconcileResult(result);
+  }
+
+  async _finishReconcileAsync() {
+    const result = typeof this.rail.getPaymentStatusAsync === 'function'
+      ? await this.rail.getPaymentStatusAsync(this.paymentId, this.idempotencyKey)
+      : this.rail.getPaymentStatus(this.paymentId);
+    return this._applyReconcileResult(result);
+  }
+
   reconcile() {
     this._assertSyncStore('reconcile');
     const prep = this._prepareReconcile();
@@ -224,7 +268,7 @@ class SagaEngine {
     const prep = this._prepareReconcile();
     if (!prep) return;
     if (prep === 'checkpoint') await this._persistAsync();
-    this._finishReconcile();
+    await this._finishReconcileAsync();
     await this._persistAsync();
   }
 
@@ -259,6 +303,24 @@ class SagaEngine {
     return { kind: 'OK', applying };
   }
 
+  async _applyEventFactAsync(evt, event) {
+    if (event.amount != null && Number(event.amount) !== Number(this.amount)) {
+      this._pendingEvent = evt;
+      return { kind: 'AMOUNT_MISMATCH' };
+    }
+    const applying = ['EXTERNAL_UNKNOWN', 'RECONCILING'].includes(this.state) &&
+      (event.status === 'SUCCEEDED' || event.status === 'FAILED');
+    this._pendingEvent = evt;
+    if (applying && this.rail) {
+      const updated = typeof this.rail.setPaymentStatusAsync === 'function'
+        ? await this.rail.setPaymentStatusAsync(this.providerPaymentId, event.status)
+        : this.rail.setPaymentStatus(this.providerPaymentId, event.status);
+      if (updated) {
+        this._log('WEBHOOK_PAYMENT_FACT', { eventId: evt.eventId, providerPaymentId: evt.providerPaymentId, status: event.status });
+      }
+    }
+    return { kind: 'OK', applying };
+  }
   _eventResponse(applying, evt) {
     return {
       applied: applying,
@@ -303,7 +365,7 @@ class SagaEngine {
     if (this.store && await Promise.resolve(this.store.hasEvent(evt.eventId))) {
       return { applied: false, reason: 'DUPLICATE_EVENT', state: this.state, eventId: evt.eventId };
     }
-    const step = this._applyEventFact(evt, event);
+    const step = await this._applyEventFactAsync(evt, event);
     if (step.kind === 'AMOUNT_MISMATCH') {
       await this._persistAsync();
       return { applied: false, reason: 'AMOUNT_MISMATCH', state: this.state, eventId: evt.eventId };
@@ -345,32 +407,60 @@ class SagaEngine {
     return result;
   }
 
+  _finishCompensation(refundResult) {
+    if (refundResult) {
+      if (refundResult.status === 'UNKNOWN') {
+        this.external.status = 'UNKNOWN';
+        this._transition('EXTERNAL_UNKNOWN', 'refund status unknown');
+        return true;
+      }
+      if (refundResult.status !== 'REFUNDED' && refundResult.status !== 'ALREADY_REFUNDED') {
+        this._transition('COMPENSATING', 'refund failed: ' + refundResult.status);
+        return true;
+      }
+    }
+    this.ledger.debit -= this.amount;
+    this.ledger.credit += this.amount;
+    this.ledger.entries.push({
+      id: 'led_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+      paymentId: this.paymentId, amount: this.amount, kind: 'REFUND', timestamp: _now()
+    });
+    this.external.status = 'REFUNDED';
+    this._transition('REFUNDED', 'compensation recorded');
+    return true;
+  }
+
   _runCompensation(reason) {
     const debitEntries = this.ledger.entries.filter(e => e.kind === 'DEBIT');
     if (debitEntries.length === 1 && this.external.status === 'SUCCEEDED' && this.compensationCount === 0) {
       this._transition('COMPENSATING', reason);
       this.compensationCount++;
+      const refundResult = this.rail
+        ? this.rail.refundPayment(this.paymentId, this.amount, this.idempotencyKey)
+        : null;
+      return this._finishCompensation(refundResult);
+    } else if (this.compensationCount > 0) {
+      this._log('COMPENSATE_DUPLICATE_BLOCKED', { reason: 'already compensated', compensationCount: this.compensationCount });
+      return false;
+    } else {
+      this._transition('COMPENSATING', reason);
+      this._transition('FAILED', 'cannot compensate: no verified debit or external state');
+      return false;
+    }
+  }
+
+  async _runCompensationAsync(reason) {
+    const debitEntries = this.ledger.entries.filter(e => e.kind === 'DEBIT');
+    if (debitEntries.length === 1 && this.external.status === 'SUCCEEDED' && this.compensationCount === 0) {
+      this._transition('COMPENSATING', reason);
+      this.compensationCount++;
+      let refundResult = null;
       if (this.rail) {
-        const refundResult = this.rail.refundPayment(this.paymentId, this.amount, this.idempotencyKey);
-        if (refundResult.status === 'UNKNOWN') {
-          this.external.status = 'UNKNOWN';
-          this._transition('EXTERNAL_UNKNOWN', 'refund status unknown');
-          return true;
-        }
-        if (refundResult.status !== 'REFUNDED') {
-          this._transition('COMPENSATING', 'refund failed: ' + refundResult.status);
-          return true;
-        }
+        refundResult = typeof this.rail.refundPaymentAsync === 'function'
+          ? await this.rail.refundPaymentAsync(this.paymentId, this.amount, this.idempotencyKey)
+          : this.rail.refundPayment(this.paymentId, this.amount, this.idempotencyKey);
       }
-      this.ledger.debit -= this.amount;
-      this.ledger.credit += this.amount;
-      this.ledger.entries.push({
-        id: 'led_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
-        paymentId: this.paymentId, amount: this.amount, kind: 'REFUND', timestamp: _now()
-      });
-      this.external.status = 'REFUNDED';
-      this._transition('REFUNDED', 'compensation recorded');
-      return true;
+      return this._finishCompensation(refundResult);
     } else if (this.compensationCount > 0) {
       this._log('COMPENSATE_DUPLICATE_BLOCKED', { reason: 'already compensated', compensationCount: this.compensationCount });
       return false;
@@ -387,7 +477,7 @@ class SagaEngine {
   }
 
   async compensateAsync(reason) {
-    this._runCompensation(reason);
+    await this._runCompensationAsync(reason);
     await this._persistAsync();
   }
 
@@ -404,7 +494,7 @@ class SagaEngine {
       return this.toResult();
     }
     if (this.state === 'CREATED') {
-      this.createPayment();
+      await this.createPaymentAsync();
       if (this.faultPoint === 'before_submit' && !this.faultSimulated) {
         this.faultSimulated = true;
         this._log('FAULT_BEFORE_SUBMIT_SIMULATED', { point: this.faultPoint });
@@ -416,8 +506,11 @@ class SagaEngine {
       const fm = _failModeFor(this.scenario, this.faultPoint);
       const origFm = this.rail._failMode;
       if (fm !== 'none') this.rail._failMode = fm;
-      this.submitPayment();
-      if (fm !== 'none') this.rail._failMode = origFm;
+      try {
+        await this.submitPaymentAsync();
+      } finally {
+        if (fm !== 'none') this.rail._failMode = origFm;
+      }
       if (this.faultPoint === 'after_submit_before_ack') this._log('FAULT_AFTER_SUBMIT_BEFORE_ACK_SIMULATED', { point: this.faultPoint });
       if (this.state === 'PROCESSING' && this.external.status === 'SUCCEEDED') {
         if (this.faultPoint === 'after_ack_before_local_commit' && !this.faultSimulated) {
@@ -471,6 +564,8 @@ class SagaEngine {
       this.state = 'CREATED';
       this._log('RETRY_STARTED', { retryCount: this.retryCount });
       await this.attempt();
+      // Persist state transition back to CREATED even if attempt() paused at a PENDING gate
+      if (this.state === 'CREATED') await this._persistAsync();
       return { allowed: true, saga: this.toResult() };
     }
     this._log('RETRY_UNNECESSARY', { state: this.state });
