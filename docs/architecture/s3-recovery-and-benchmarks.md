@@ -36,4 +36,4 @@ Measured on `win32/x64` (`Intel i5-1235U`, 16 GB RAM, 4 GB WSL cap, commit basel
   - `node scripts/mutate-pg.js`: `14/14` PostgreSQL & distributed mutations killed (`PG_M01`–`PG_M14`).
   - `node demo/excellence-demo.js`: all 5 scenes passed (`frozen final-45 check: accuracy 82.2% | HIGH_RISK recall 75.0%`).
   - `npm audit --omit=dev --audit-level=high`: `0` vulnerabilities.
-- **Safe rollback:** Preserve `upgrade/production-readiness` history and roll back via `git branch backup/s3-head`, worktrees, or `git revert`, or inspect `s2-checkpoint` (`5502bcbaa3bb02b33e9d4f18748937107ba76f37`). See [rollback.md](./rollback.md).
+- **Safe rollback:** Preserve `upgrade/production-readiness` history and roll back via `git branch backup/s3-head`, `git worktree add`, or `git revert`, or inspect `s2-checkpoint` (`5502bcbaa3bb02b33e9d4f18748937107ba76f37`).
