@@ -3,12 +3,24 @@ const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { sign } = require('../src/webhook');
 
 const root = path.join(__dirname, '..');
 const SECRET = 'webhook-test-secret';
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const port = srv.address().port;
+      srv.close(() => resolve(port));
+    });
+  });
+}
 
 async function waitForServer(port, child) {
   const deadline = Date.now() + 5000;
@@ -84,7 +96,7 @@ function debitCount(saga) {
 
 test('webhook: no secret configured — endpoint refuses (503), nothing ingested', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saga-webhook-nosecret-'));
-  const port = 40000 + Math.floor(Math.random() * 1000);
+  const port = await freePort();
   const child = await startServer(port, dataDir, { WEBHOOK_SECRET: '' });
   try {
     const payload = { eventId: 'evt_no_secret', providerPaymentId: 'pay_whatever', status: 'SUCCEEDED', amount: 1000 };
@@ -100,7 +112,7 @@ test('webhook: no secret configured — endpoint refuses (503), nothing ingested
 
 test('webhook: valid captured event resolves EXTERNAL_UNKNOWN → SUCCEEDED with exactly one debit; replay is idempotent', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saga-webhook-ok-'));
-  const port = 40100 + Math.floor(Math.random() * 1000);
+  const port = await freePort();
   let child;
   try {
     child = await startServer(port, dataDir);
@@ -134,7 +146,7 @@ test('webhook: valid captured event resolves EXTERNAL_UNKNOWN → SUCCEEDED with
 
 test('webhook: an invalid HMAC signature is refused with 401 and the saga never changes', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saga-webhook-bad-'));
-  const port = 40200 + Math.floor(Math.random() * 1000);
+  const port = await freePort();
   let child;
   try {
     child = await startServer(port, dataDir);
@@ -156,7 +168,7 @@ test('webhook: an invalid HMAC signature is refused with 401 and the saga never 
 
 test('webhook: event for an unknown payment is recorded, never invents a debit; replay of same eventId is idempotent', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saga-webhook-unknown-'));
-  const port = 40300 + Math.floor(Math.random() * 1000);
+  const port = await freePort();
   let child;
   try {
     child = await startServer(port, dataDir);
@@ -177,7 +189,7 @@ test('webhook: event for an unknown payment is recorded, never invents a debit; 
 
 test('webhook: a stale event arriving after SUCCEEDED is recorded but never moves money again', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saga-webhook-stale-'));
-  const port = 40400 + Math.floor(Math.random() * 1000);
+  const port = await freePort();
   let child;
   try {
     child = await startServer(port, dataDir);
@@ -200,7 +212,7 @@ test('webhook: a stale event arriving after SUCCEEDED is recorded but never move
 
 test('webhook: an amount-mismatched event is recorded but NOT applied', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saga-webhook-amount-'));
-  const port = 40500 + Math.floor(Math.random() * 1000);
+  const port = await freePort();
   let child;
   try {
     child = await startServer(port, dataDir);
@@ -220,7 +232,7 @@ test('webhook: an amount-mismatched event is recorded but NOT applied', async ()
 
 test('webhook: a failed-capture event reconciles the saga to FAILED with no debit', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saga-webhook-fail-'));
-  const port = 40600 + Math.floor(Math.random() * 1000);
+  const port = await freePort();
   let child;
   try {
     child = await startServer(port, dataDir);
@@ -241,7 +253,7 @@ test('webhook: a failed-capture event reconciles the saga to FAILED with no debi
 
 test('webhook: an applied event survives SIGKILL — restart loads SUCCEEDED with one debit and the event row intact', { timeout: 15000 }, async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saga-webhook-kill-'));
-  const port = 40700 + Math.floor(Math.random() * 1000);
+  const port = await freePort();
   let child;
   try {
     child = await startServer(port, dataDir);
@@ -269,7 +281,7 @@ test('webhook: an applied event survives SIGKILL — restart loads SUCCEEDED wit
 
 test('webhook: reconciliation attempt and webhook racing the same saga — exactly one debit', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saga-webhook-race-'));
-  const port = 40800 + Math.floor(Math.random() * 1000);
+  const port = await freePort();
   let child;
   try {
     child = await startServer(port, dataDir);
@@ -339,7 +351,7 @@ test('webhook: webhook channel and poll channel converge through the SAME reconc
 
 test('webhook: signature is stored per event and survives process restart', { timeout: 15000 }, async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saga-webhook-sig-'));
-  const port = 40900 + Math.floor(Math.random() * 1000);
+  const port = await freePort();
   let child;
   try {
     child = await startServer(port, dataDir);

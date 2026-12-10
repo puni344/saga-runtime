@@ -434,10 +434,7 @@ test('char-ai: LLMRiskAnalyzer retries 429/5xx, fails fast on 400, handles timeo
     await assert.rejects(() => analyzer.analyze({ instruction: 'Pay 500', amount: 500 }), /API returned 401/);
     assert.equal(authCalls, 1);
 
-    // 3. Timeout behavior (AbortError): currently risk-analyzer.js:98 constructs
-    //    `new Error('timeout')` without preserving `name = 'AbortError'`, so
-    //    line 67 breaks after 1 attempt instead of retrying. Characterized here
-    //    before fixing the retry check.
+    // 3. Timeout exhaustion (AbortError) retries up to maxRetries + 1
     let abortCalls = 0;
     global.fetch = async () => {
       abortCalls++;
@@ -446,7 +443,7 @@ test('char-ai: LLMRiskAnalyzer retries 429/5xx, fails fast on 400, handles timeo
       throw err;
     };
     await assert.rejects(() => analyzer.analyze({ instruction: 'Pay 500', amount: 500 }), /timeout/);
-    assert.equal(abortCalls, 1);
+    assert.equal(abortCalls, 3);
 
     // 4. Gemini provider adapter + invalid schema rejection
     global.fetch = async () => ({

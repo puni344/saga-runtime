@@ -3,10 +3,22 @@ const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 
 const root = path.join(__dirname, '..');
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const port = srv.address().port;
+      srv.close(() => resolve(port));
+    });
+  });
+}
 
 async function waitForServer(port, child) {
   const deadline = Date.now() + 5000;
@@ -66,7 +78,7 @@ async function stopChildren(children) {
 
 test('process restart: SIGKILL during reconciliation resumes from persisted saga and rail state', { timeout: 15000 }, async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saga-process-restart-'));
-  const port = 35000 + Math.floor(Math.random() * 1000);
+  const port = await freePort();
   let child;
   try {
     child = await startServer(port, dataDir);
@@ -91,7 +103,7 @@ test('process restart: SIGKILL during reconciliation resumes from persisted saga
 
 test('process restart: SIGKILL after crash_after_success recovers to SUCCEEDED with one debit', { timeout: 15000 }, async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saga-process-restart-cas-'));
-  const port = 36000 + Math.floor(Math.random() * 1000);
+  const port = await freePort();
   let child;
   try {
     child = await startServer(port, dataDir);
@@ -122,8 +134,8 @@ test('process restart: SIGKILL after crash_after_success recovers to SUCCEEDED w
 
 test('multi-process concurrency: two live servers racing the same saga fail cleanly (no ENOENT, no double payment), and the final state is well-defined', { timeout: 20000 }, async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saga-multiprocess-'));
-  const portA = 38000 + Math.floor(Math.random() * 1000);
-  const portB = 39100 + Math.floor(Math.random() * 1000);
+  const portA = await freePort();
+  const portB = await freePort();
   const children = [];
   try {
     const p1 = await startServer(portA, dataDir);
