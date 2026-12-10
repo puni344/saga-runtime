@@ -25,8 +25,8 @@ class PostgresProviderRail {
     // Local read-through cache for synchronous inspection helpers only;
     // authoritative provider state always lives in provider_sim.payments.
     this._payments = {};
-    // Optional failure injection hook invoked immediately AFTER durable commit
-    // (simulates network loss / process failure after external settlement).
+    // Optional failure injection hooks invoked around durable external commits.
+    this.onBeforeExternalCommit = opts.onBeforeExternalCommit || null;
     this.onAfterExternalCommit = opts.onAfterExternalCommit || null;
   }
 
@@ -105,6 +105,10 @@ class PostgresProviderRail {
       default: settledStatus = 'SUCCEEDED';
     }
 
+    if (typeof this.onBeforeExternalCommit === 'function') {
+      await this.onBeforeExternalCommit({ phase: 'submit', orderId, amount: numAmount, idempotencyKey });
+    }
+
     const client = await this.pool.connect();
     let record;
     let isDuplicate = false;
@@ -169,6 +173,10 @@ class PostgresProviderRail {
     if (this._refundFailMode === 'refund_unknown') return { status: 'UNKNOWN', paymentId };
     if (this._refundFailMode === 'refund_failure') return { status: 'FAILED', paymentId, reason: 'PROVIDER_ERROR' };
 
+    if (typeof this.onBeforeExternalCommit === 'function') {
+      await this.onBeforeExternalCommit({ phase: 'refund', paymentId, amount: Number(amount), idempotencyKey });
+    }
+
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
@@ -197,7 +205,11 @@ class PostgresProviderRail {
            RETURNING refund_id`,
           [refundId, paymentId, refundKey, scaledToPgString(parseMoneyScaled(amount))]
         );
-        const effectiveRefundId = refIns.rows[0]?.refund_id || refundId;
+        let effectiveRefundId = refIns.rows[0]?.refund_id;
+        if (!effectiveRefundId) {
+          const prevRef = await client.query('SELECT refund_id FROM provider_sim.refunds WHERE idempotency_key = $1', [refundKey]);
+          effectiveRefundId = prevRef.rows[0]?.refund_id || refundId;
+        }
         const upd = await client.query(
           `UPDATE provider_sim.payments
              SET refunded = TRUE, refund_id = $1, status = 'REFUNDED', updated_at = NOW()
@@ -208,6 +220,9 @@ class PostgresProviderRail {
         const updated = this._mapRow(upd.rows[0]);
         await client.query('COMMIT');
         this._payments[paymentId] = updated;
+        if (typeof this.onAfterExternalCommit === 'function') {
+          await this.onAfterExternalCommit({ phase: 'refund', record: updated, refundId: effectiveRefundId });
+        }
         return { status: 'REFUNDED', paymentId, refundId: effectiveRefundId, amount: Number(amount) };
       } catch (e) {
         try { await client.query('ROLLBACK'); } catch {}
@@ -216,6 +231,28 @@ class PostgresProviderRail {
     } finally {
       client.release();
     }
+  }
+
+  async getRefundStatusAsync(paymentId, idempotencyKey = null) {
+    const refundKey = idempotencyKey ? `${idempotencyKey}:refund` : (paymentId ? `ref:${paymentId}` : null);
+    if (refundKey) {
+      const refRes = await this.pool.query('SELECT * FROM provider_sim.refunds WHERE idempotency_key = $1', [refundKey]);
+      if (refRes.rows.length > 0) {
+        const r = refRes.rows[0];
+        return { status: r.status, paymentId: r.payment_id, refundId: r.refund_id, amount: Number(r.amount) };
+      }
+    }
+    if (paymentId) {
+      const payRes = await this.pool.query('SELECT * FROM provider_sim.payments WHERE payment_id = $1', [paymentId]);
+      if (payRes.rows.length > 0) {
+        const p = payRes.rows[0];
+        if (p.refunded || p.status === 'REFUNDED') {
+          return { status: 'REFUNDED', paymentId: p.payment_id, refundId: p.refund_id || null, amount: Number(p.amount) };
+        }
+        return { status: p.status === 'SUCCEEDED' ? 'NOT_REFUNDED' : p.status, paymentId: p.payment_id, amount: Number(p.amount) };
+      }
+    }
+    return { status: 'UNKNOWN', paymentId: paymentId || null };
   }
 
   async setPaymentStatusAsync(paymentId, status) {

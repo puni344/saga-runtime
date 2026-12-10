@@ -1,39 +1,13 @@
 const { Pool } = require('pg');
 const { PERSISTENCE_ERRORS, createPersistenceError } = require('./contract');
+const { mapPgError } = require('./pg-errors');
 const { runMigrations, verifySchemaVersion } = require('./migrate');
 const { SagaEngine } = require('../saga');
 const { parseMoneyScaled, scaledToPgString, moneyEquals } = require('../money');
+const { OperationCoordinator } = require('../recovery/operations');
 
 function deepClone(value) {
   return value == null ? value : JSON.parse(JSON.stringify(value));
-}
-
-function mapPgError(err) {
-  if (!err) return err;
-  if (err.code === PERSISTENCE_ERRORS.CONCURRENT_ACCESS ||
-      err.code === PERSISTENCE_ERRORS.PERSISTED_STATE_CORRUPT ||
-      err.code === PERSISTENCE_ERRORS.IDEMPOTENCY_KEY_REQUIRED ||
-      err.code === PERSISTENCE_ERRORS.STORE_NOT_READY) {
-    return err;
-  }
-  const pgCode = String(err.code || '');
-  const msg = String(err.message || '');
-  // Retryable lock / serialization / deadlock / stale race codes map to CONCURRENT_ACCESS
-  if (pgCode === '40001' || pgCode === '40P01' || pgCode === '55P03') {
-    const mapped = createPersistenceError(PERSISTENCE_ERRORS.CONCURRENT_ACCESS, `CONCURRENT_ACCESS: PostgreSQL concurrency conflict (${pgCode}: ${msg})`);
-    mapped.pgCode = pgCode;
-    mapped.retryableWithoutReconcile = false;
-    return mapped;
-  }
-  // Connection / pool / query timeout errors map to STORE_NOT_READY
-  if (pgCode === '57014' || pgCode === '57P01' || pgCode === '57P02' || pgCode === '57P03' ||
-      pgCode === '08000' || pgCode === '08003' || pgCode === '08006' || pgCode === 'ECONNREFUSED' ||
-      /timeout|Connection terminated|pool|closed/i.test(msg)) {
-    const mapped = createPersistenceError(PERSISTENCE_ERRORS.STORE_NOT_READY, `STORE_NOT_READY: PostgreSQL unavailable (${pgCode || msg})`);
-    mapped.pgCode = pgCode;
-    return mapped;
-  }
-  return err;
 }
 
 class PostgresStore {
@@ -48,6 +22,7 @@ class PostgresStore {
     this._closed = false;
     this._initialized = false;
     this._beforeCommitHook = cfg._beforeCommitHook || null;
+    this.telemetry = cfg.telemetry || null;
 
     if (!cfg.pool && !cfg.connectionString && !process.env.DATABASE_URL && !process.env.PGHOST) {
       throw createPersistenceError(
@@ -88,6 +63,12 @@ class PostgresStore {
         await runMigrations(this.pool, { migrationsDir: this._migrationsDir });
       }
       await verifySchemaVersion(this.pool, { migrationsDir: this._migrationsDir });
+      this.operations = new OperationCoordinator({
+        store: this,
+        pool: this.pool,
+        rail: this.rail,
+        telemetry: this.telemetry
+      });
       this._initialized = true;
     } catch (e) {
       throw mapPgError(e);

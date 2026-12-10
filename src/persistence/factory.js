@@ -6,6 +6,8 @@ const { PostgresStore } = require('./postgres-store');
 const { PaymentRailSimulator } = require('../rail');
 const { PostgresProviderRail } = require('../rail-durable');
 const { validateProviderAdapter } = require('../rail-contract');
+const { Telemetry } = require('../telemetry');
+const { RecoveryWorker } = require('../recovery/worker');
 
 function resolveBackendName(env = process.env) {
   const raw = (env.STORE_BACKEND || 'sqlite').trim().toLowerCase();
@@ -15,7 +17,8 @@ function resolveBackendName(env = process.env) {
   return raw;
 }
 
-async function createPersistenceFromEnv(env = process.env) {
+async function createPersistenceFromEnv(env = process.env, opts = {}) {
+  const telemetry = opts.telemetry || new Telemetry({ replicaId: env.REPLICA_ID });
   const backend = resolveBackendName(env);
   if (backend === 'sqlite') {
     const dataDir = env.DATA_DIR || path.join(__dirname, '..', '..', 'data');
@@ -24,7 +27,15 @@ async function createPersistenceFromEnv(env = process.env) {
     const store = new Store(path.join(dataDir, 'sagas.db'), rail);
     const adapter = assertPersistenceAdapter(store.asAsync());
     await adapter.init();
-    return { backend: 'sqlite', store, adapter, rail, close: () => adapter.close() };
+    return {
+      backend: 'sqlite',
+      store,
+      adapter,
+      rail,
+      telemetry,
+      recoveryWorker: null,
+      close: () => adapter.close()
+    };
   }
 
   // PostgreSQL backend: explicit configuration required; never silently fall back
@@ -45,7 +56,8 @@ async function createPersistenceFromEnv(env = process.env) {
     max: env.PG_POOL_MAX ? Number(env.PG_POOL_MAX) : undefined,
     connectionTimeoutMillis: env.PG_CONNECT_TIMEOUT_MS ? Number(env.PG_CONNECT_TIMEOUT_MS) : undefined,
     statementTimeoutMs: env.PG_STATEMENT_TIMEOUT_MS ? Number(env.PG_STATEMENT_TIMEOUT_MS) : undefined,
-    autoMigrate: env.PG_AUTO_MIGRATE !== 'false'
+    autoMigrate: env.PG_AUTO_MIGRATE !== 'false',
+    telemetry
   }, rail);
   const adapter = assertPersistenceAdapter(store);
   try {
@@ -56,12 +68,31 @@ async function createPersistenceFromEnv(env = process.env) {
     throw e;
   }
 
+  const recoveryWorker = env.RECOVERY_WORKER_ENABLED !== 'false'
+    ? new RecoveryWorker({
+        workerId: telemetry.replicaId,
+        coordinator: store.operations,
+        store,
+        rail,
+        telemetry,
+        intervalMs: env.RECOVERY_INTERVAL_MS ? Number(env.RECOVERY_INTERVAL_MS) : 500,
+        leaseMs: env.RECOVERY_LEASE_MS ? Number(env.RECOVERY_LEASE_MS) : 5000,
+        batchSize: env.RECOVERY_BATCH_SIZE ? Number(env.RECOVERY_BATCH_SIZE) : 10,
+        concurrency: env.RECOVERY_CONCURRENCY ? Number(env.RECOVERY_CONCURRENCY) : 3
+      })
+    : null;
+
   return {
     backend: 'postgres',
     store,
     adapter,
     rail,
+    telemetry,
+    recoveryWorker,
     async close() {
+      if (recoveryWorker) {
+        await recoveryWorker.stop(2500);
+      }
       await adapter.close();
       await rail.close();
     }

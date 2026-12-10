@@ -13,16 +13,27 @@ const { verify: verifyWebhookSignature } = require('./webhook');
 const root = path.join(__dirname, '..', 'static');
 const port = process.env.PORT || 3000;
 const riskAnalyzer = process.env.AI_API_KEY ? new LLMRiskAnalyzer() : new MockRiskAnalyzer();
+const shutdownDeadlineMs = Number(process.env.SHUTDOWN_DEADLINE_MS || 3000);
 
 let store = null;
 let adapter = null;
 let rail = null;
+let telemetry = null;
+let recoveryWorker = null;
 let closePersistence = async () => {};
+let draining = false;
+let activeRequests = 0;
 
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 
-function send(res, code, body, type = 'application/json; charset=utf-8') {
-  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+function send(res, code, body, type = 'application/json; charset=utf-8', extraHeaders = {}) {
+  if (telemetry) telemetry.recordHttpStatus(code);
+  res.writeHead(code, {
+    'Content-Type': type,
+    'Cache-Control': 'no-store',
+    ...(telemetry ? { 'X-Replica-Id': telemetry.replicaId } : {}),
+    ...extraHeaders
+  });
   res.end(type.startsWith('application/json') ? JSON.stringify(body) : body);
 }
 function mapErrorToStatus(err) {
@@ -61,53 +72,103 @@ function rawBody(req, maxBytes = 1 << 20) {
 }
 
 const server = http.createServer(async (req, res) => {
+  const correlationId = req.headers['x-request-id'] || crypto.randomBytes(6).toString('hex');
+  activeRequests++;
+  const extraHeaders = { 'X-Request-Id': correlationId };
   try {
     if (req.url === '/api/health') {
       const hc = await adapter.healthCheck();
-      if (!hc.ok) return send(res, 503, { ok: false, service: 'saga-runtime', version: '3.0', error: hc.error });
-      return send(res, 200, { ok: true, service: 'saga-runtime', version: '3.0' });
+      if (!hc.ok) return send(res, 503, { ok: false, service: 'saga-runtime', version: '3.0', error: hc.error }, 'application/json; charset=utf-8', extraHeaders);
+      return send(res, 200, { ok: true, service: 'saga-runtime', version: '3.0' }, 'application/json; charset=utf-8', extraHeaders);
     }
-    if (req.url === '/api/scenarios') return send(res, 200, Object.values(scenarios));
+    if (req.url === '/api/ready') {
+      const hc = await adapter.healthCheck();
+      if (draining || !hc.ok) {
+        return send(res, 503, { ok: false, draining, replicaId: telemetry?.replicaId || null, error: draining ? 'DRAINING' : hc.error }, 'application/json; charset=utf-8', extraHeaders);
+      }
+      return send(res, 200, { ok: true, draining: false, replicaId: telemetry?.replicaId || null }, 'application/json; charset=utf-8', extraHeaders);
+    }
+    if (req.url === '/api/metrics') {
+      if (telemetry && adapter.operations) {
+        try { telemetry.recoveryBacklog = await adapter.operations.getBacklogCount(); } catch {}
+      }
+      return send(res, 200, telemetry ? telemetry.snapshot() : {}, 'application/json; charset=utf-8', extraHeaders);
+    }
+    if (req.url === '/metrics') {
+      if (telemetry && adapter.operations) {
+        try { telemetry.recoveryBacklog = await adapter.operations.getBacklogCount(); } catch {}
+      }
+      return send(res, 200, telemetry ? telemetry.toPrometheusText() : '', 'text/plain; version=0.0.4; charset=utf-8', extraHeaders);
+    }
+    if (draining && req.method === 'POST') {
+      return send(res, 503, { error: 'SERVER_DRAINING' }, 'application/json; charset=utf-8', extraHeaders);
+    }
+    if (req.url === '/api/scenarios') return send(res, 200, Object.values(scenarios), 'application/json; charset=utf-8', extraHeaders);
     if (req.method === 'POST' && req.url === '/api/begin') {
       const { idempotencyKey, amount, scenario } = await body(req);
-      const result = await adapter.withLock('__begin_' + (idempotencyKey || ''), () => adapter.begin(idempotencyKey, Number(amount), scenario));
-      return send(res, 200, result);
+      const result = adapter.operations
+        ? await adapter.begin(idempotencyKey, Number(amount), scenario)
+        : await adapter.withLock('__begin_' + (idempotencyKey || ''), () => adapter.begin(idempotencyKey, Number(amount), scenario));
+      return send(res, 200, result, 'application/json; charset=utf-8', extraHeaders);
     }
     if (req.method === 'POST' && req.url === '/api/attempt') {
       const { sagaId } = await body(req);
-      if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' });
+      if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' }, 'application/json; charset=utf-8', extraHeaders);
+      if (adapter.operations) {
+        const result = await adapter.operations.executeHttpAttempt(sagaId, telemetry.replicaId);
+        if (!result) return send(res, 404, { error: 'Saga not found' }, 'application/json; charset=utf-8', extraHeaders);
+        return send(res, 200, result, 'application/json; charset=utf-8', extraHeaders);
+      }
       const engine = await adapter.load(sagaId);
-      if (!engine) return send(res, 404, { error: 'Saga not found' });
+      if (!engine) return send(res, 404, { error: 'Saga not found' }, 'application/json; charset=utf-8', extraHeaders);
       const result = await adapter.withLock(sagaId, () => engine.attempt());
-      return send(res, 200, result);
+      return send(res, 200, result, 'application/json; charset=utf-8', extraHeaders);
     }
     if (req.method === 'POST' && req.url === '/api/reconcile') {
       const { sagaId } = await body(req);
-      if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' });
+      if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' }, 'application/json; charset=utf-8', extraHeaders);
+      if (adapter.operations) {
+        const result = await adapter.operations.executeHttpReconcile(sagaId, telemetry.replicaId);
+        if (!result) return send(res, 404, { error: 'Saga not found' }, 'application/json; charset=utf-8', extraHeaders);
+        return send(res, 200, result, 'application/json; charset=utf-8', extraHeaders);
+      }
       const engine = await adapter.load(sagaId);
-      if (!engine) return send(res, 404, { error: 'Saga not found' });
+      if (!engine) return send(res, 404, { error: 'Saga not found' }, 'application/json; charset=utf-8', extraHeaders);
       await adapter.withLock(sagaId, async () => {
         await engine.reconcileAsync();
       });
-      return send(res, 200, engine.toResult());
+      return send(res, 200, engine.toResult(), 'application/json; charset=utf-8', extraHeaders);
     }
     if (req.method === 'POST' && req.url === '/api/retry') {
       const { sagaId } = await body(req);
-      if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' });
+      if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' }, 'application/json; charset=utf-8', extraHeaders);
       const engine = await adapter.load(sagaId);
-      if (!engine) return send(res, 404, { error: 'Saga not found' });
+      if (!engine) return send(res, 404, { error: 'Saga not found' }, 'application/json; charset=utf-8', extraHeaders);
       const result = await adapter.withLock(sagaId, () => engine.retry());
-      return send(res, 200, result);
+      return send(res, 200, result, 'application/json; charset=utf-8', extraHeaders);
     }
     if (req.method === 'POST' && req.url === '/api/compensate') {
       const { sagaId, reason } = await body(req);
-      if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' });
+      if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' }, 'application/json; charset=utf-8', extraHeaders);
+      if (adapter.operations) {
+        const result = await adapter.operations.executeHttpCompensate(sagaId, reason || 'manual compensation', telemetry.replicaId);
+        if (!result) return send(res, 404, { error: 'Saga not found' }, 'application/json; charset=utf-8', extraHeaders);
+        return send(res, 200, result, 'application/json; charset=utf-8', extraHeaders);
+      }
       const engine = await adapter.load(sagaId);
-      if (!engine) return send(res, 404, { error: 'Saga not found' });
+      if (!engine) return send(res, 404, { error: 'Saga not found' }, 'application/json; charset=utf-8', extraHeaders);
       await adapter.withLock(sagaId, async () => {
         await engine.compensateAsync(reason || 'manual compensation');
       });
-      return send(res, 200, engine.toResult());
+      return send(res, 200, engine.toResult(), 'application/json; charset=utf-8', extraHeaders);
+    }
+    if (req.method === 'POST' && req.url === '/api/compensate/retry') {
+      const { sagaId, reason } = await body(req);
+      if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' }, 'application/json; charset=utf-8', extraHeaders);
+      if (!adapter.operations) return send(res, 400, { error: 'COMPENSATE_RETRY_REQUIRES_DURABLE_OPERATIONS' }, 'application/json; charset=utf-8', extraHeaders);
+      const result = await adapter.operations.executeHttpCompensate(sagaId, reason || 'manual retry compensation', telemetry.replicaId, { retryExisting: true });
+      if (!result) return send(res, 404, { error: 'Saga not found' }, 'application/json; charset=utf-8', extraHeaders);
+      return send(res, 200, result, 'application/json; charset=utf-8', extraHeaders);
     }
     if (req.method === 'POST' && req.url === '/api/simulate') {
       const { amount, scenario } = await body(req);
@@ -180,12 +241,15 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && req.url === '/api/review') {
       const { sagaId, decision: reviewAction } = await body(req);
-      if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' });
+      if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' }, 'application/json; charset=utf-8', extraHeaders);
       const engine = await adapter.load(sagaId);
-      if (!engine) return send(res, 404, { error: 'Saga not found' });
-      if (reviewAction !== 'approve' && reviewAction !== 'deny') return send(res, 400, { error: 'decision must be approve or deny' });
+      if (!engine) return send(res, 404, { error: 'Saga not found' }, 'application/json; charset=utf-8', extraHeaders);
+      if (reviewAction !== 'approve' && reviewAction !== 'deny') return send(res, 400, { error: 'decision must be approve or deny' }, 'application/json; charset=utf-8', extraHeaders);
       const result = await adapter.withLock(sagaId, () => engine.resolveReviewAsync(reviewAction));
-      return send(res, 200, { ...result, saga: engine.toResult() });
+      if (reviewAction === 'deny' && adapter.operations) {
+        await adapter.operations.cancelOperationsForReviewDenial(sagaId);
+      }
+      return send(res, 200, { ...result, saga: engine.toResult() }, 'application/json; charset=utf-8', extraHeaders);
     }
     if (req.method === 'POST' && req.url === '/api/evaluate') {
       const { dataset } = await body(req);
@@ -204,18 +268,30 @@ const server = http.createServer(async (req, res) => {
         return send(res, 401, { error: 'INVALID_WEBHOOK_SIGNATURE' });
       }
       let payload;
-      try { payload = JSON.parse(raw.toString('utf8')); } catch { return send(res, 400, { error: 'INVALID_JSON' }); }
-      if (!payload.eventId || !payload.providerPaymentId || !payload.status) return send(res, 400, { error: 'EVENT_MISSING_FIELDS' });
+      try { payload = JSON.parse(raw.toString('utf8')); } catch { return send(res, 400, { error: 'INVALID_JSON' }, 'application/json; charset=utf-8', extraHeaders); }
+      if (!payload.eventId || !payload.providerPaymentId || !payload.status) return send(res, 400, { error: 'EVENT_MISSING_FIELDS' }, 'application/json; charset=utf-8', extraHeaders);
+      const payloadHash = crypto.createHash('sha256').update(raw).digest('hex');
+
+      if (adapter.operations) {
+        const resObj = await adapter.operations.applyWebhookTransaction({
+          eventId: payload.eventId,
+          payload,
+          payloadHash,
+          signature: req.headers['x-webhook-signature']
+        });
+        if (resObj.conflict) return send(res, 409, { error: 'EVENT_PAYLOAD_CONFLICT', eventId: payload.eventId }, 'application/json; charset=utf-8', extraHeaders);
+        return send(res, 200, { status: 'accepted', ...resObj }, 'application/json; charset=utf-8', extraHeaders);
+      }
 
       const sagaId = await adapter.findSagaByProviderPaymentId(payload.providerPaymentId);
       if (!sagaId) {
         const recorded = await adapter.hasEvent(payload.eventId);
-        await adapter.recordEvent({ eventId: payload.eventId, providerPaymentId: payload.providerPaymentId, eventType: payload.type || 'payment', receivedAt: payload.receivedAt, signature: req.headers['x-webhook-signature'] });
-        return send(res, 200, { status: 'accepted', applied: false, reason: recorded ? 'DUPLICATE_EVENT' : 'UNKNOWN_PAYMENT', eventId: payload.eventId });
+        await adapter.recordEvent({ eventId: payload.eventId, providerPaymentId: payload.providerPaymentId, eventType: payload.type || 'payment', receivedAt: payload.receivedAt, payloadHash, signature: req.headers['x-webhook-signature'] });
+        return send(res, 200, { status: 'accepted', applied: false, reason: recorded ? 'DUPLICATE_EVENT' : 'UNKNOWN_PAYMENT', eventId: payload.eventId }, 'application/json; charset=utf-8', extraHeaders);
       }
       const engine = await adapter.load(sagaId);
-      const result = await adapter.withLock(sagaId, () => engine.applyEventAsync({ ...payload, signature: req.headers['x-webhook-signature'] }));
-      return send(res, 200, { status: 'accepted', ...result, sagaId });
+      const result = await adapter.withLock(sagaId, () => engine.applyEventAsync({ ...payload, payloadHash, signature: req.headers['x-webhook-signature'] }));
+      return send(res, 200, { status: 'accepted', ...result, sagaId }, 'application/json; charset=utf-8', extraHeaders);
     }
     if (req.method === 'GET' && req.url === '/api/events') {
       return send(res, 200, { events: await adapter.listEvents() });
@@ -225,8 +301,16 @@ const server = http.createServer(async (req, res) => {
     const file = clean === '/' ? path.join(root, 'index.html') : path.join(root, clean);
     if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return send(res, 404, { error: 'not found' });
     const ext = path.extname(file);
-    send(res, 200, fs.readFileSync(file), mime[ext] || 'application/octet-stream');
-  } catch (e) { send(res, mapErrorToStatus(e), { error: e instanceof SyntaxError ? 'INVALID_JSON' : e.message }); }
+    send(res, 200, fs.readFileSync(file), mime[ext] || 'application/octet-stream', extraHeaders);
+  } catch (e) {
+    if (telemetry) {
+      if (mapErrorToStatus(e) >= 500) telemetry.inc('db_errors_total');
+      telemetry.log('error', 'http_request_error', { path: req.url, correlationId, error: e.message });
+    }
+    send(res, mapErrorToStatus(e), { error: e instanceof SyntaxError ? 'INVALID_JSON' : e.message }, 'application/json; charset=utf-8', extraHeaders);
+  } finally {
+    activeRequests = Math.max(0, activeRequests - 1);
+  }
 });
 
 async function start() {
@@ -234,9 +318,15 @@ async function start() {
   store = ctx.store;
   adapter = ctx.adapter;
   rail = ctx.rail;
+  telemetry = ctx.telemetry;
+  recoveryWorker = ctx.recoveryWorker;
   closePersistence = ctx.close;
+  if (recoveryWorker) {
+    recoveryWorker.start();
+  }
   await new Promise((resolve) => {
     server.listen(port, () => {
+      if (telemetry) telemetry.log('info', 'server_started', { backend: ctx.backend, port });
       console.log(`Saga Runtime v3 (${ctx.backend}) running on http://localhost:${port}`);
       resolve();
     });
@@ -248,11 +338,22 @@ start().catch((err) => {
   process.exit(1);
 });
 
+let shuttingDown = false;
 function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  draining = true;
+  if (telemetry) telemetry.log('info', 'shutdown_started', { signal, activeRequests });
+
+  const timer = setTimeout(() => process.exit(1), shutdownDeadlineMs);
+  timer.unref();
+
   server.close(() => {
-    Promise.resolve(closePersistence()).finally(() => process.exit(0));
+    Promise.resolve(closePersistence()).finally(() => {
+      clearTimeout(timer);
+      process.exit(0);
+    });
   });
-  setTimeout(() => process.exit(1), 3000).unref();
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
@@ -260,4 +361,4 @@ if (typeof process.send === 'function') {
   process.on('message', (msg) => { if (msg === 'shutdown') shutdown('IPC'); });
 }
 
-module.exports = { server, getStore: () => store, getAdapter: () => adapter, getRail: () => rail };
+module.exports = { server, getStore: () => store, getAdapter: () => adapter, getRail: () => rail, getTelemetry: () => telemetry };

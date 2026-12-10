@@ -14,12 +14,12 @@ if (!pgUrl) {
     const iso = await createIsolatedPgDatabase(pgUrl);
     try {
       const res = await runMigrations(iso.pool);
-      assert.equal(res.currentVersion, 2);
-      assert.deepEqual(res.newlyApplied, [1, 2]);
+      assert.equal(res.currentVersion, 3);
+      assert.deepEqual(res.newlyApplied, [1, 2, 3]);
 
       const ver = await verifySchemaVersion(iso.pool);
       assert.equal(ver.ok, true);
-      assert.deepEqual(ver.applied, [1, 2]);
+      assert.deepEqual(ver.applied, [1, 2, 3]);
 
       // Verify core tables and provider_sim schema exist
       const tables = await iso.pool.query(
@@ -32,6 +32,7 @@ if (!pgUrl) {
         'provider_sim.payments',
         'provider_sim.refunds',
         'public.events',
+        'public.payment_operations',
         'public.rail_payments',
         'public.sagas',
         'public.schema_migrations'
@@ -57,10 +58,10 @@ if (!pgUrl) {
     const iso = await createIsolatedPgDatabase(pgUrl);
     try {
       const first = await runMigrations(iso.pool);
-      assert.deepEqual(first.newlyApplied, [1, 2]);
+      assert.deepEqual(first.newlyApplied, [1, 2, 3]);
       const second = await runMigrations(iso.pool);
       assert.deepEqual(second.newlyApplied, []);
-      assert.equal(second.currentVersion, 2);
+      assert.equal(second.currentVersion, 3);
     } finally {
       await iso.cleanup();
     }
@@ -75,10 +76,10 @@ if (!pgUrl) {
         runMigrations(iso.pool)
       ]);
       const appliedCounts = results.map(r => r.newlyApplied.length);
-      assert.equal(appliedCounts.filter(n => n === 2).length, 1, 'exactly one concurrent runner applies migrations');
+      assert.equal(appliedCounts.filter(n => n === 3).length, 1, 'exactly one concurrent runner applies migrations');
       assert.equal(appliedCounts.filter(n => n === 0).length, 2, 'other concurrent runners observe already applied');
       const rows = await iso.pool.query('SELECT version FROM schema_migrations ORDER BY version');
-      assert.deepEqual(rows.rows.map(r => Number(r.version)), [1, 2]);
+      assert.deepEqual(rows.rows.map(r => Number(r.version)), [1, 2, 3]);
     } finally {
       await iso.cleanup();
     }
@@ -88,22 +89,22 @@ if (!pgUrl) {
     const iso = await createIsolatedPgDatabase(pgUrl);
     try {
       const base = loadMigrationFiles();
-      const withBrokenThird = [
+      const withBrokenFourth = [
         ...base,
         {
-          version: 3,
-          name: '003_broken.sql',
+          version: 4,
+          name: '004_broken.sql',
           sql: 'CREATE TABLE should_roll_back (id INT PRIMARY KEY); SELECT * FROM nonexistent_table_triggering_error;',
           checksum: checksumSql('broken')
         }
       ];
-      await assert.rejects(() => runMigrations(iso.pool, { migrations: withBrokenThird }));
+      await assert.rejects(() => runMigrations(iso.pool, { migrations: withBrokenFourth }));
 
       // Partial table from failed migration must not exist
       const reg = await iso.pool.query(`SELECT to_regclass('public.should_roll_back') AS r`);
       assert.equal(reg.rows[0].r, null);
       const vers = await iso.pool.query('SELECT version FROM schema_migrations ORDER BY version');
-      assert.deepEqual(vers.rows.map(r => Number(r.version)), [1, 2]);
+      assert.deepEqual(vers.rows.map(r => Number(r.version)), [1, 2, 3]);
     } finally {
       await iso.cleanup();
     }
