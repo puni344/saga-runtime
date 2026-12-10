@@ -413,4 +413,67 @@ if (!pgUrl) {
       await iso.cleanup();
     }
   });
+
+  test('s3 direct-coordinator guards: active lease exclusion, SQL-level review exclusion, and direct authorizeAndClaim block', async () => {
+    const iso = await createIsolatedPgDatabase(pgUrl);
+    const r = new PostgresProviderRail({ connectionString: iso.connectionString });
+    const s = new PostgresStore({ connectionString: iso.connectionString }, r);
+    try {
+      await s.init();
+
+      // PG_M07: Active non-expired lease must NOT be reclaimed by claimRecoveryBatch
+      const { sagaId: leaseId } = await s.begin('active-lease-lock', 500, 'clean');
+      await s.operations.ensureOperation({ sagaId: leaseId, operationType: 'PAYMENT_SUBMIT', status: 'AUTHORIZED' });
+      const firstClaim = await s.operations.claimRecoveryBatch({ workerId: 'holder-1', batchSize: 5, leaseMs: 10000 });
+      assert.equal(firstClaim.length, 1);
+      const secondClaim = await s.operations.claimRecoveryBatch({ workerId: 'stealer-2', batchSize: 5, leaseMs: 10000 });
+      assert.equal(secondClaim.length, 0, 'active non-expired lease must not be claimed by another worker');
+
+      // PG_M09 & PG_M10: PENDING and DENIED review sagas excluded in SQL claim AND rejected directly by authorizeAndClaim
+      const pRev = await s.begin('sql-pending-guard', 600, 'clean', {
+        review: { status: 'PENDING', source: 'RISK', flag: 'HIGH_RISK', requirements: ['HUMAN'] }
+      });
+      await s.operations.ensureOperation({ sagaId: pRev.sagaId, operationType: 'PAYMENT_SUBMIT', status: 'AUTHORIZED' });
+      const dRev = await s.begin('sql-denied-guard', 600, 'clean', {
+        review: { status: 'DENIED', source: 'RISK', flag: 'HIGH_RISK', requirements: ['HUMAN'] }
+      });
+      await s.operations.ensureOperation({ sagaId: dRev.sagaId, operationType: 'PAYMENT_SUBMIT', status: 'AUTHORIZED' });
+
+      const sqlClaimed = await s.operations.claimRecoveryBatch({ workerId: 'rev-scanner', batchSize: 10, leaseMs: 5000 });
+      assert.equal(sqlClaimed.length, 0, 'claimRecoveryBatch SQL must never select PENDING or DENIED review operations');
+
+      await assert.rejects(
+        () => s.operations.authorizeAndClaim({ sagaId: pRev.sagaId, operationType: 'PAYMENT_SUBMIT', leaseOwner: 'bypass-try' }),
+        err => err.code === 'REVIEW_GATE_BLOCKED'
+      );
+      await assert.rejects(
+        () => s.operations.authorizeAndClaim({ sagaId: dRev.sagaId, operationType: 'PAYMENT_SUBMIT', leaseOwner: 'bypass-try' }),
+        err => err.code === 'REVIEW_GATE_BLOCKED'
+      );
+
+      // PG_M13: Even if a worker claimed before DENIED via store.save (without cancelOperationsForReviewDenial), finalizeWithFence rejects DENIED
+      const revMid = await s.begin('sql-denied-mid', 600, 'clean', {
+        review: { status: 'APPROVED', source: 'RISK', flag: 'LOW_RISK', requirements: [] }
+      });
+      const claimedMid = await s.operations.authorizeAndClaim({ sagaId: revMid.sagaId, operationType: 'PAYMENT_SUBMIT', leaseOwner: 'mid-w' });
+      const loadedMid = await s.load(revMid.sagaId);
+      loadedMid.review.status = 'DENIED';
+      await s.save(loadedMid, loadedMid._expectedVersion);
+      await assert.rejects(
+        () => s.operations.finalizeWithFence({
+          operationId: claimedMid.operation.operationId,
+          fencingToken: claimedMid.operation.fencingToken,
+          leaseOwner: 'mid-w',
+          sagaId: revMid.sagaId,
+          finalOpStatus: 'SUCCEEDED',
+          mutateEngine: (e) => e.commitLedger()
+        }),
+        err => err.code === 'REVIEW_GATE_BLOCKED'
+      );
+    } finally {
+      await s.close();
+      await r.close();
+      await iso.cleanup();
+    }
+  });
 }
