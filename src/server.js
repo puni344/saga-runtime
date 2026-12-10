@@ -115,7 +115,8 @@ const server = http.createServer(async (req, res) => {
       const { sagaId } = await body(req);
       if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' }, 'application/json; charset=utf-8', extraHeaders);
       if (adapter.operations) {
-        const result = await adapter.operations.executeHttpAttempt(sagaId, telemetry.replicaId);
+        const claimOwner = `${telemetry.replicaId}:${crypto.randomBytes(6).toString('hex')}`;
+        const result = await adapter.operations.executeHttpAttempt(sagaId, claimOwner);
         if (!result) return send(res, 404, { error: 'Saga not found' }, 'application/json; charset=utf-8', extraHeaders);
         return send(res, 200, result, 'application/json; charset=utf-8', extraHeaders);
       }
@@ -128,7 +129,8 @@ const server = http.createServer(async (req, res) => {
       const { sagaId } = await body(req);
       if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' }, 'application/json; charset=utf-8', extraHeaders);
       if (adapter.operations) {
-        const result = await adapter.operations.executeHttpReconcile(sagaId, telemetry.replicaId);
+        const claimOwner = `${telemetry.replicaId}:${crypto.randomBytes(6).toString('hex')}`;
+        const result = await adapter.operations.executeHttpReconcile(sagaId, claimOwner);
         if (!result) return send(res, 404, { error: 'Saga not found' }, 'application/json; charset=utf-8', extraHeaders);
         return send(res, 200, result, 'application/json; charset=utf-8', extraHeaders);
       }
@@ -151,7 +153,8 @@ const server = http.createServer(async (req, res) => {
       const { sagaId, reason } = await body(req);
       if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' }, 'application/json; charset=utf-8', extraHeaders);
       if (adapter.operations) {
-        const result = await adapter.operations.executeHttpCompensate(sagaId, reason || 'manual compensation', telemetry.replicaId);
+        const claimOwner = `${telemetry.replicaId}:${crypto.randomBytes(6).toString('hex')}`;
+        const result = await adapter.operations.executeHttpCompensate(sagaId, reason || 'manual compensation', claimOwner);
         if (!result) return send(res, 404, { error: 'Saga not found' }, 'application/json; charset=utf-8', extraHeaders);
         return send(res, 200, result, 'application/json; charset=utf-8', extraHeaders);
       }
@@ -166,7 +169,8 @@ const server = http.createServer(async (req, res) => {
       const { sagaId, reason } = await body(req);
       if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' }, 'application/json; charset=utf-8', extraHeaders);
       if (!adapter.operations) return send(res, 400, { error: 'COMPENSATE_RETRY_REQUIRES_DURABLE_OPERATIONS' }, 'application/json; charset=utf-8', extraHeaders);
-      const result = await adapter.operations.executeHttpCompensate(sagaId, reason || 'manual retry compensation', telemetry.replicaId, { retryExisting: true });
+      const claimOwner = `${telemetry.replicaId}:${crypto.randomBytes(6).toString('hex')}`;
+      const result = await adapter.operations.executeHttpCompensate(sagaId, reason || 'manual retry compensation', claimOwner, { retryExisting: true });
       if (!result) return send(res, 404, { error: 'Saga not found' }, 'application/json; charset=utf-8', extraHeaders);
       return send(res, 200, result, 'application/json; charset=utf-8', extraHeaders);
     }

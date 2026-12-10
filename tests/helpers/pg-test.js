@@ -32,10 +32,10 @@ async function createIsolatedPgDatabase(baseUrl = getTestDatabaseUrl()) {
   const dbUrl = withDatabaseName(baseUrl, dbName);
   const pool = new Pool({
     connectionString: dbUrl,
-    max: 12,
-    connectionTimeoutMillis: 5000,
+    max: 4,
+    connectionTimeoutMillis: 8000,
     idleTimeoutMillis: 5000,
-    statement_timeout: 5000
+    statement_timeout: 8000
   });
 
   return {

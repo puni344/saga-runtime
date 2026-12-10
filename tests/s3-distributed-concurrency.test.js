@@ -78,8 +78,8 @@ if (!pgUrl) {
     const iso = await createIsolatedPgDatabase(pgUrl);
     const p1 = await freePort();
     const p2 = await freePort();
-    const rep1 = await startReplica(p1, iso.connectionString, { REPLICA_ID: 'dist-a', PG_POOL_MAX: '15' });
-    const rep2 = await startReplica(p2, iso.connectionString, { REPLICA_ID: 'dist-b', PG_POOL_MAX: '15' });
+    const rep1 = await startReplica(p1, iso.connectionString, { REPLICA_ID: 'dist-a', PG_POOL_MAX: '6', PG_PROVIDER_POOL_MAX: '4' });
+    const rep2 = await startReplica(p2, iso.connectionString, { REPLICA_ID: 'dist-b', PG_POOL_MAX: '6', PG_PROVIDER_POOL_MAX: '4' });
     const bases = [`http://127.0.0.1:${p1}`, `http://127.0.0.1:${p2}`];
     try {
       // Synchronization gate so all 100 coroutines fire simultaneously across both replicas
@@ -97,7 +97,8 @@ if (!pgUrl) {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ sagaId: bj.sagaId })
         });
-        return { beginStatus: b.status, attemptStatus: a.status, sagaId: bj.sagaId };
+        const aj = await a.json().catch(() => ({}));
+        return { beginStatus: b.status, attemptStatus: a.status, error: aj.error || null, sagaId: bj.sagaId };
       })());
 
       releaseGate();
@@ -110,8 +111,10 @@ if (!pgUrl) {
       // Expected outcomes are 200 (winner/idempotent replay) or 409 (active lease conflict / CAS conflict)
       const ok200 = settled.filter(x => x.attemptStatus === 200).length;
       const conflict409 = settled.filter(x => x.attemptStatus === 409).length;
-      assert.ok(ok200 >= 1, 'at least one attempt succeeded cleanly');
-      assert.equal(ok200 + conflict409, 100, 'zero unexpected 5xx/other errors under 100-way storm');
+      const statusCounts = settled.reduce((m, x) => { m[x.attemptStatus] = (m[x.attemptStatus] || 0) + 1; return m; }, {});
+      const uniqueErrors = [...new Set(settled.map(x => x.error).filter(Boolean))];
+      assert.ok(ok200 >= 1, `at least one attempt succeeded cleanly; statuses=${JSON.stringify(statusCounts)} errors=${JSON.stringify(uniqueErrors)}`);
+      assert.equal(ok200 + conflict409, 100, `zero unexpected errors under 100-way storm; statuses=${JSON.stringify(statusCounts)} errors=${JSON.stringify(uniqueErrors)}`);
 
       const [onlySagaId] = [...uniqueIds];
       const oracle = await verifySagaPersistedInvariants(iso.pool, onlySagaId);

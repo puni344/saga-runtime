@@ -254,7 +254,9 @@ if (!pgUrl) {
 
   test('pg-integration: query timeout maps to STORE_NOT_READY and invalid PG config fails loudly without SQLite fallback', async () => {
     const iso = await createIsolatedPgDatabase(pgUrl);
-    const fastTimeoutStore = new PostgresStore({ connectionString: iso.connectionString, statementTimeoutMs: 50 });
+    const { runMigrations } = require('../src/persistence/migrate');
+    await runMigrations(iso.pool);
+    const fastTimeoutStore = new PostgresStore({ connectionString: iso.connectionString, statementTimeoutMs: 50, autoMigrate: false });
     try {
       await fastTimeoutStore.init();
       await assert.rejects(
