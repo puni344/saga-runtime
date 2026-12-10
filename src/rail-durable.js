@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { Pool } = require('pg');
 const { RAIL_KIND, paymentAttemptId } = require('./payment');
+const { parseMoneyScaled, scaledToPgString, scaledToNumber } = require('./money');
 
 // Independently durable simulated payment provider backed by provider_sim.*
 // Uses its own connection pool and transaction boundaries outside the caller's
@@ -89,7 +90,9 @@ class PostgresProviderRail {
   }
 
   async submitPaymentAsync(orderId, amount, idempotencyKey) {
-    const numAmount = Number(amount);
+    const scaledAmount = parseMoneyScaled(amount);
+    const numAmount = scaledToNumber(scaledAmount);
+    const pgAmount = scaledToPgString(scaledAmount);
     const pid = this._paymentId();
     const attempt = paymentAttemptId();
     let settledStatus;
@@ -114,7 +117,7 @@ class PostgresProviderRail {
            VALUES ($1, $2, $3, $4, $5, $6, $7)
            ON CONFLICT (idempotency_key) DO NOTHING
            RETURNING *`,
-          [pid, pid, attempt, orderId, idempotencyKey, numAmount, settledStatus]
+          [pid, pid, attempt, orderId, idempotencyKey, pgAmount, settledStatus]
         );
         if (ins.rows.length > 0) {
           record = this._mapRow(ins.rows[0]);
@@ -192,7 +195,7 @@ class PostgresProviderRail {
            VALUES ($1, $2, $3, $4, 'REFUNDED')
            ON CONFLICT (idempotency_key) DO NOTHING
            RETURNING refund_id`,
-          [refundId, paymentId, refundKey, Number(amount)]
+          [refundId, paymentId, refundKey, scaledToPgString(parseMoneyScaled(amount))]
         );
         const effectiveRefundId = refIns.rows[0]?.refund_id || refundId;
         const upd = await client.query(

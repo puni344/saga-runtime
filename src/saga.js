@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { verify: verifyInvariants } = require('./verifier');
 const { PERSISTENCE_ERRORS, createPersistenceError, isAsyncPersistenceStore } = require('./persistence/contract');
+const { normalizeAmount, moneyEquals, addMoney, subMoney } = require('./money');
 
 const STATES = ['CREATED','AUTHORIZED','PROCESSING','EXTERNAL_UNKNOWN','RECONCILING','SUCCEEDED','COMPENSATING','REFUNDED','FAILED'];
 
@@ -65,8 +66,7 @@ class SagaEngine {
       // "shuffle" between what a caller begins with and what is returned.
       this.paymentIntentId = opts.paymentIntentId || this.sagaId;
       this.paymentAttempts = [];
-      this.amount = Number(opts.amount);
-      if (!Number.isFinite(this.amount) || this.amount <= 0) throw new Error('Amount must be positive');
+      this.amount = normalizeAmount(opts.amount);
       this.scenario = opts.scenario || 'clean';
       this.faultPoint = opts.faultPoint || null;
       this.riskFlag = opts.riskFlag || null;
@@ -198,7 +198,7 @@ class SagaEngine {
       this._log('COMMIT_SKIPPED', { reason: 'debit already recorded for this payment' });
       return;
     }
-    this.ledger.debit += this.amount;
+    this.ledger.debit = addMoney(this.ledger.debit, this.amount);
     this.ledger.entries.push({
       id: 'led_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
       paymentId: this.paymentId, amount: this.amount, kind: 'DEBIT', timestamp: _now()
@@ -207,7 +207,8 @@ class SagaEngine {
   }
 
   _prepareReconcile() {
-    if (!['EXTERNAL_UNKNOWN', 'RECONCILING'].includes(this.state)) {
+    if (!['EXTERNAL_UNKNOWN', 'RECONCILING'].includes(this.state) &&
+        !(this.state === 'COMPENSATING' && this.compensationCount > 0)) {
       this._log('RECONCILE_SKIPPED', { reason: 'state is ' + this.state + ', not reconcilable' });
       return false;
     }
@@ -228,6 +229,18 @@ class SagaEngine {
       this.reconciliationCrashSimulated = true;
       this._log('RECONCILE_CRASH_SIMULATED', { paymentId: this.paymentId, externalStatus: result.status });
       return 'crash_simulated';
+    }
+    const hasDebit = this.ledger.entries.some(e => e.kind === 'DEBIT' && e.paymentId === this.paymentId);
+    const hasRefund = this.ledger.entries.some(e => e.kind === 'REFUND');
+    if (result.status === 'REFUNDED' && hasDebit && !hasRefund) {
+      this._finishCompensation({ status: 'REFUNDED' });
+      return 'done';
+    }
+    if (result.status === 'SUCCEEDED' && this.compensationCount > 0 && hasDebit && !hasRefund) {
+      this.external.status = 'SUCCEEDED';
+      this._transition('COMPENSATING', 'external payment still SUCCEEDED; refund pending or failed');
+      this._log('REFUND_RECONCILE_PENDING', { paymentId: this.paymentId });
+      return 'done';
     }
     if (result.status === 'SUCCEEDED') {
       this.external.status = 'SUCCEEDED';
@@ -286,7 +299,7 @@ class SagaEngine {
   }
 
   _applyEventFact(evt, event) {
-    if (event.amount != null && Number(event.amount) !== Number(this.amount)) {
+    if (event.amount != null && !moneyEquals(event.amount, this.amount)) {
       this._pendingEvent = evt;
       return { kind: 'AMOUNT_MISMATCH' };
     }
@@ -294,8 +307,8 @@ class SagaEngine {
     // existing reconcile path decide: the debit still flows through
     // commitLedger's paymentId de-duplication. A saga that already reached a
     // terminal money outcome records the event but does NOT re-trigger a debit.
-    const applying = ['EXTERNAL_UNKNOWN', 'RECONCILING'].includes(this.state) &&
-      (event.status === 'SUCCEEDED' || event.status === 'FAILED');
+    const applying = ['EXTERNAL_UNKNOWN', 'RECONCILING', 'COMPENSATING'].includes(this.state) &&
+      (event.status === 'SUCCEEDED' || event.status === 'FAILED' || event.status === 'REFUNDED');
     this._pendingEvent = evt;
     if (applying && this.rail.setPaymentStatus(this.providerPaymentId, event.status)) {
       this._log('WEBHOOK_PAYMENT_FACT', { eventId: evt.eventId, providerPaymentId: evt.providerPaymentId, status: event.status });
@@ -304,12 +317,12 @@ class SagaEngine {
   }
 
   async _applyEventFactAsync(evt, event) {
-    if (event.amount != null && Number(event.amount) !== Number(this.amount)) {
+    if (event.amount != null && !moneyEquals(event.amount, this.amount)) {
       this._pendingEvent = evt;
       return { kind: 'AMOUNT_MISMATCH' };
     }
-    const applying = ['EXTERNAL_UNKNOWN', 'RECONCILING'].includes(this.state) &&
-      (event.status === 'SUCCEEDED' || event.status === 'FAILED');
+    const applying = ['EXTERNAL_UNKNOWN', 'RECONCILING', 'COMPENSATING'].includes(this.state) &&
+      (event.status === 'SUCCEEDED' || event.status === 'FAILED' || event.status === 'REFUNDED');
     this._pendingEvent = evt;
     if (applying && this.rail) {
       const updated = typeof this.rail.setPaymentStatusAsync === 'function'
@@ -324,7 +337,9 @@ class SagaEngine {
   _eventResponse(applying, evt) {
     return {
       applied: applying,
-      reason: applying ? (this.state === 'SUCCEEDED' ? 'RECONCILED' : this.state === 'FAILED' ? 'RECONCILED_FAILED' : 'RECORDED') : 'STALE_EVENT',
+      reason: applying
+        ? (this.state === 'SUCCEEDED' ? 'RECONCILED' : this.state === 'REFUNDED' ? 'RECONCILED_REFUNDED' : this.state === 'FAILED' ? 'RECONCILED_FAILED' : 'RECORDED')
+        : 'STALE_EVENT',
       state: this.state,
       providerPaymentId: this.providerPaymentId,
       eventId: evt.eventId
@@ -419,8 +434,8 @@ class SagaEngine {
         return true;
       }
     }
-    this.ledger.debit -= this.amount;
-    this.ledger.credit += this.amount;
+    this.ledger.debit = subMoney(this.ledger.debit, this.amount);
+    this.ledger.credit = addMoney(this.ledger.credit, this.amount);
     this.ledger.entries.push({
       id: 'led_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
       paymentId: this.paymentId, amount: this.amount, kind: 'REFUND', timestamp: _now()

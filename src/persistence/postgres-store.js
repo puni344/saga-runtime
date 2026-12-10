@@ -2,6 +2,7 @@ const { Pool } = require('pg');
 const { PERSISTENCE_ERRORS, createPersistenceError } = require('./contract');
 const { runMigrations, verifySchemaVersion } = require('./migrate');
 const { SagaEngine } = require('../saga');
+const { parseMoneyScaled, scaledToPgString, moneyEquals } = require('../money');
 
 function deepClone(value) {
   return value == null ? value : JSON.parse(JSON.stringify(value));
@@ -145,7 +146,7 @@ class PostgresStore {
           engine.sagaId,
           idempotencyKey,
           engine.paymentIntentId || engine.sagaId,
-          Number(amount),
+          scaledToPgString(parseMoneyScaled(engine.amount)),
           engine.state,
           engine.providerPaymentId || null,
           JSON.stringify(snapshotObj)
@@ -174,7 +175,7 @@ class PostgresStore {
         sagaId: row.saga_id,
         paymentIntentId: row.payment_intent_id || data.paymentIntentId || row.saga_id,
         state: data.state,
-        conflict: Number(row.amount_minor) !== Number(amount) ? 'AMOUNT_MISMATCH' : null
+        conflict: !moneyEquals(row.amount_minor, amount) ? 'AMOUNT_MISMATCH' : null
       };
     } catch (e) {
       throw mapPgError(e);
@@ -265,7 +266,7 @@ class PostgresStore {
                     amount_minor = $5,
                     updated_at = NOW()
               WHERE saga_id = $6 AND version = $7`,
-            [snapshotJson, nextVersion, saga.state, saga.providerPaymentId || null, Number(saga.amount), sagaId, currentVersion]
+            [snapshotJson, nextVersion, saga.state, saga.providerPaymentId || null, scaledToPgString(parseMoneyScaled(saga.amount)), sagaId, currentVersion]
           );
           if (upd.rowCount !== 1) {
             await client.query('ROLLBACK');
@@ -283,7 +284,7 @@ class PostgresStore {
                provider_payment_id, snapshot, version, updated_at
              ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 1, NOW())
              ON CONFLICT (saga_id) DO NOTHING`,
-            [sagaId, saga.idempotencyKey || sagaId, saga.paymentIntentId || sagaId, Number(saga.amount), saga.state, saga.providerPaymentId || null, snapshotJson]
+            [sagaId, saga.idempotencyKey || sagaId, saga.paymentIntentId || sagaId, scaledToPgString(parseMoneyScaled(saga.amount)), saga.state, saga.providerPaymentId || null, snapshotJson]
           );
           if (ins.rowCount !== 1) {
             await client.query('ROLLBACK');
@@ -336,8 +337,14 @@ class PostgresStore {
           await this._beforeCommitHook(client, saga);
         }
 
-        await client.query('COMMIT');
-        committed = true;
+        try {
+          await client.query('COMMIT');
+          committed = true;
+        } catch (commitErr) {
+          const mappedCommitErr = mapPgError(commitErr);
+          mappedCommitErr.commitAmbiguous = true;
+          throw mappedCommitErr;
+        }
       } catch (e) {
         if (!committed) {
           try { await client.query('ROLLBACK'); } catch {}
