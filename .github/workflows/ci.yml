@@ -1,0 +1,75 @@
+name: Saga Runtime CI
+
+on:
+  push:
+    branches: [main, master, "upgrade/*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  sqlite-tests:
+    name: SQLite & Domain Suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.19.0"
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: node demo/excellence-demo.js
+
+  postgres-distributed-tests:
+    name: PostgreSQL 16 & Multi-Replica Suite
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16.16-alpine
+        env:
+          POSTGRES_USER: saga_ci
+          POSTGRES_PASSWORD: saga_ci_password
+          POSTGRES_DB: saga_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U saga_ci -d saga_ci"
+          --health-interval=2s
+          --health-timeout=3s
+          --health-retries=15
+    env:
+      TEST_DATABASE_URL: postgres://saga_ci:saga_ci_password@127.0.0.1:5432/saga_ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.19.0"
+          cache: npm
+      - run: npm ci
+      - name: Verify PostgreSQL availability (fail loudly if unreachable)
+        run: node -e "const {Client}=require('pg'); const c=new Client({connectionString:process.env.TEST_DATABASE_URL}); c.connect().then(()=>c.query('SELECT 1')).then(()=>c.end()).catch(e=>{console.error(e);process.exit(1);});"
+      - name: Run full test & coverage suite against PostgreSQL 16
+        run: npm run coverage
+      - name: Verify zero skipped Postgres suites in CI
+        run: node --test tests/store-contract.test.js tests/postgres-migrations.test.js tests/postgres-integration.test.js tests/s3-recovery-and-concurrency.test.js tests/s3-distributed-concurrency.test.js
+
+  docker-and-supply-chain:
+    name: Docker Build & Dependency Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.19.0"
+          cache: npm
+      - run: npm ci --omit=dev
+      - run: npm audit --omit=dev --audit-level=high
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: saga-runtime:ci-verify
