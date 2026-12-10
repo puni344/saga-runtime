@@ -48,25 +48,25 @@ function evalFrozen(provenance = 'frozen-final-45') {
 // are the source of truth for the scorecard row, and the run is cheap enough to
 // execute fresh so the numbers can never drift ahead of the code that produces
 // them.
-function gatedFlowRun(amount) {
+async function gatedFlowRun(amount) {
   const os = require('os');
   const fs = require('fs');
   const path = require('path');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'score-'));
   const store = new Store(path.join(dir, 's.db'), new PaymentRailSimulator());
   try {
-    const begun = store.begin('score-gated', amount, 'clean', {
+    const begun = await store.begin('score-gated', amount, 'clean', {
       review: { status: 'PENDING', source: 'RISK_CLASSIFIER', flag: 'HIGH_RISK', requirements: ['RISK_ADJUDICATION:HIGH_RISK'] }
     });
-    const engine = store.load(begun.sagaId);
+    const engine = await store.load(begun.sagaId);
     const c1 = { state: engine.state, debit: engine.ledger.debit, paymentId: engine.paymentId, review: engine.review.status };
     // Money is frozen: attempt() must not move it while the gate is pending.
-    engine.attempt();
+    await engine.attempt();
     const c2 = { state: engine.state, debit: engine.ledger.debit, paymentId: engine.paymentId };
     // Approve opens the gate; then the exact one-shot flow runs and behaves.
-    engine.resolveReview('approve');
+    await engine.resolveReviewAsync('approve');
     const c3 = { review: engine.review.status, state: engine.state, debit: engine.ledger.debit };
-    engine.attempt();
+    await engine.attempt();
     const c4 = { state: engine.state, debit: engine.ledger.debit, invariantPass: engine.verify().invariantPass };
     return {
       provenance: 'observed-single-run',
@@ -80,14 +80,14 @@ function gatedFlowRun(amount) {
   }
 }
 
-function buildScorecard() {
+async function buildScorecard() {
   return {
     generatedAt: new Date().toISOString(),
     sections: {
       'AI/policy boundary': { ...policyMatrix(), hardRuleCount: HARD_RULES.length },
       'execution guards': executionGuard(),
       'AI evaluation (frozen final-45)': evalFrozen(),
-      'gated money flow (observed run)': gatedFlowRun(1500)
+      'gated money flow (observed run)': await gatedFlowRun(1500)
     }
   };
 }

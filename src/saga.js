@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { verify: verifyInvariants } = require('./verifier');
+const { PERSISTENCE_ERRORS, createPersistenceError, isAsyncPersistenceStore } = require('./persistence/contract');
 
 const STATES = ['CREATED','AUTHORIZED','PROCESSING','EXTERNAL_UNKNOWN','RECONCILING','SUCCEEDED','COMPENSATING','REFUNDED','FAILED'];
 
@@ -31,6 +32,7 @@ class SagaEngine {
   constructor(opts = {}) {
     this.store = opts.store || null;
     this.rail = opts.rail || null;
+    this._expectedVersion = opts.expectedVersion;
     if (opts.data) {
       const d = opts.data;
       this.sagaId = d.sagaId;
@@ -96,18 +98,30 @@ class SagaEngine {
     this._log('STATE_TRANSITION', { to: next, why });
   }
 
+  _assertSyncStore(methodName) {
+    if (isAsyncPersistenceStore(this.store)) {
+      throw createPersistenceError(
+        PERSISTENCE_ERRORS.ASYNC_STORE_REQUIRES_ASYNC_METHOD,
+        `ASYNC_STORE_REQUIRES_ASYNC_METHOD: ${methodName}() cannot be called with an async persistence adapter; use ${methodName}Async()`
+      );
+    }
+  }
+
   _persist() {
     if (!this.store) return;
-    const res = this.store.save(this);
+    this._assertSyncStore('sync');
+    const res = this.store.save(this, this._expectedVersion);
     if (res && typeof res.then === 'function') {
-      throw new Error('ASYNC_STORE_REQUIRES_ASYNC_METHOD: use async saga methods with an async persistence adapter');
+      throw createPersistenceError(
+        PERSISTENCE_ERRORS.ASYNC_STORE_REQUIRES_ASYNC_METHOD,
+        'ASYNC_STORE_REQUIRES_ASYNC_METHOD: use async saga methods with an async persistence adapter'
+      );
     }
   }
 
   async _persistAsync() {
     if (!this.store) return;
-    const res = this.store.save(this);
-    if (res && typeof res.then === 'function') await res;
+    await Promise.resolve(this.store.save(this, this._expectedVersion));
   }
 
   createPayment() {
@@ -199,6 +213,7 @@ class SagaEngine {
   }
 
   reconcile() {
+    this._assertSyncStore('reconcile');
     const prep = this._prepareReconcile();
     if (!prep) return;
     if (prep === 'checkpoint') this._persist();
@@ -255,6 +270,7 @@ class SagaEngine {
   }
 
   applyEvent(event) {
+    this._assertSyncStore('applyEvent');
     const evt = this._buildEventRecord(event);
     if (!this.providerPaymentId || event.providerPaymentId !== this.providerPaymentId) {
       return { applied: false, reason: 'PAYMENT_MISMATCH', state: this.state, eventId: evt.eventId };
@@ -262,7 +278,10 @@ class SagaEngine {
     if (this.store) {
       const has = this.store.hasEvent(evt.eventId);
       if (has && typeof has.then === 'function') {
-        throw new Error('ASYNC_STORE_REQUIRES_ASYNC_METHOD: use applyEventAsync with an async persistence adapter');
+        throw createPersistenceError(
+          PERSISTENCE_ERRORS.ASYNC_STORE_REQUIRES_ASYNC_METHOD,
+          'ASYNC_STORE_REQUIRES_ASYNC_METHOD: use applyEventAsync with an async persistence adapter'
+        );
       }
       if (has) return { applied: false, reason: 'DUPLICATE_EVENT', state: this.state, eventId: evt.eventId };
     }
@@ -314,6 +333,7 @@ class SagaEngine {
   // that triggered the gate can never self-clear it. approve lets the saga
   // proceed; deny terminates it before any money moves.
   resolveReview(action, verifier = 'verifier:v1') {
+    this._assertSyncStore('resolveReview');
     const result = this._applyResolveReview(action, verifier);
     if (result.applied) this._persist();
     return result;
@@ -362,6 +382,7 @@ class SagaEngine {
   }
 
   compensate(reason) {
+    this._assertSyncStore('compensate');
     if (this._runCompensation(reason)) this._persist();
   }
 

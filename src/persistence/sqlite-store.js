@@ -7,10 +7,12 @@
 // committed transaction wins; the second sees the committed version and is
 // rejected as a stale writer with `CONCURRENT_ACCESS`.
 //
-// Single-process hydration note: `this.sagas` and `this._versions` cache rows
-// loaded at construction/writes for synchronous lookup compatibility. Across
-// multiple live processes, `getSnapshot()` and `getVersion()` query SQLite
-// directly, and `save()` re-reads the committed `version` inside `BEGIN IMMEDIATE`.
+// Versioned snapshot contract:
+// `getVersionedSnapshot(sagaId)` returns `{ sagaId, snapshot, version }`
+// atomically from SQLite (deep-cloned so caller mutations cannot corrupt cache).
+// `load(sagaId)` binds `engine._expectedVersion = version` onto the loaded
+// `SagaEngine`, and `save(saga, expectedVersion)` requires that version to
+// match the committed DB row inside `BEGIN IMMEDIATE`.
 
 const fs = require('fs');
 const { DatabaseSync } = require('node:sqlite');
@@ -26,9 +28,14 @@ function concurrentAccessError() {
   return createPersistenceError(PERSISTENCE_ERRORS.CONCURRENT_ACCESS, CONCURRENT_ACCESS_MESSAGE);
 }
 
+function deepClone(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
 class AsyncSqliteAdapter {
   constructor(sqliteStore) {
     this._store = sqliteStore;
+    this.isAsync = true;
   }
 
   get rail() { return this._store.rail; }
@@ -47,10 +54,11 @@ class AsyncSqliteAdapter {
     return engine;
   }
 
+  async getVersionedSnapshot(sagaId) { return this._store.getVersionedSnapshot(sagaId); }
   async getSnapshot(sagaId) { return this._store.getSnapshot(sagaId); }
   async getVersion(sagaId) { return this._store.getVersion(sagaId); }
 
-  async save(saga) { return this._store.save(saga); }
+  async save(saga, expectedVersion) { return this._store.save(saga, expectedVersion); }
   async delete(sagaId) { return this._store.delete(sagaId); }
   async list() {
     this._store._requireReady();
@@ -77,6 +85,7 @@ class AsyncSqliteAdapter {
 
 class SqliteStore {
   constructor(filePath, rail) {
+    this.isAsync = false;
     this.filePath = filePath;
     this.rail = rail || null;
     this.sagas = {};
@@ -239,6 +248,7 @@ class SqliteStore {
 
   _readSagaRow(sagaId) {
     this._requireReady();
+    if (typeof sagaId !== 'string' || !sagaId) return null;
     const row = this.db.prepare('SELECT saga_id, snapshot, version FROM sagas WHERE saga_id = ?').get(sagaId);
     if (!row) return null;
     try {
@@ -251,15 +261,20 @@ class SqliteStore {
     }
   }
 
-  getSnapshot(sagaId) {
+  getVersionedSnapshot(sagaId) {
     const row = this._readSagaRow(sagaId);
-    return row ? row.snapshot : null;
+    if (!row) return null;
+    return { sagaId: row.sagaId, snapshot: deepClone(row.snapshot), version: row.version };
+  }
+
+  getSnapshot(sagaId) {
+    const vs = this.getVersionedSnapshot(sagaId);
+    return vs ? vs.snapshot : null;
   }
 
   getVersion(sagaId) {
-    this._requireReady();
-    const row = this.db.prepare('SELECT version FROM sagas WHERE saga_id = ?').get(sagaId);
-    return row ? row.version : null;
+    const vs = this.getVersionedSnapshot(sagaId);
+    return vs ? vs.version : null;
   }
 
   healthCheck() {
@@ -303,14 +318,16 @@ class SqliteStore {
     const engine = new SagaEngine({
       store: engineStore, amount, scenario, rail: this.rail, idempotencyKey,
       riskFlag: metadata.riskFlag, review: metadata.review,
-      context: metadata.context
+      context: metadata.context,
+      expectedVersion: 1
     });
+    const snapshotObj = engine.toResult();
     let inserted = false;
     try {
       this.db.exec('BEGIN IMMEDIATE');
       try {
         this.db.prepare('INSERT INTO sagas (saga_id, idempotency_key, snapshot, version, updated_at) VALUES (?,?,?,?,?)')
-          .run(engine.sagaId, idempotencyKey, JSON.stringify(engine.toResult()), 1, new Date().toISOString());
+          .run(engine.sagaId, idempotencyKey, JSON.stringify(snapshotObj), 1, new Date().toISOString());
         this.db.exec('COMMIT');
         inserted = true;
       } catch (e) {
@@ -335,21 +352,27 @@ class SqliteStore {
       }
       throw e;
     }
-    this.sagas[engine.sagaId] = engine.toResult();
+    this.sagas[engine.sagaId] = deepClone(snapshotObj);
     this._versions[engine.sagaId] = 1;
-    return { duplicate: false, sagaId: engine.sagaId, paymentIntentId: engine.paymentIntentId };
+    return { duplicate: false, sagaId: engine.sagaId, paymentIntentId: engine.paymentIntentId, version: 1 };
   }
 
   load(sagaId) {
     const data = this.sagas[sagaId];
     if (!data) return null;
-    return new SagaEngine({ store: this, rail: this.rail, data });
+    // Deep clone snapshot and bind its associated version onto the SagaEngine so
+    // a subsequent save() uses the version the decision was based on, never a
+    // separately-read newer version.
+    const expectedVersion = this._versions[sagaId];
+    return new SagaEngine({ store: this, rail: this.rail, data: deepClone(data), expectedVersion });
   }
 
-  save(saga) {
+  save(saga, expectedVersionOverride) {
     this._requireReady();
     const sagaId = saga.sagaId;
-    const expectedVersion = this._versions[sagaId];
+    const expectedVersion = expectedVersionOverride !== undefined
+      ? expectedVersionOverride
+      : (saga._expectedVersion !== undefined ? saga._expectedVersion : this._versions[sagaId]);
     const snapshot = JSON.stringify(saga.toResult());
     const now = new Date().toISOString();
 
@@ -368,7 +391,7 @@ class SqliteStore {
       this.db.exec('BEGIN IMMEDIATE');
       try {
         const row = selectVersion.get(sagaId);
-        if (row && row.version !== expectedVersion) {
+        if (row && (expectedVersion == null || row.version !== expectedVersion)) {
           this.db.exec('ROLLBACK');
           throw concurrentAccessError();
         }
@@ -376,6 +399,10 @@ class SqliteStore {
           nextVersion = expectedVersion + 1;
           updateSaga.run(snapshot, nextVersion, now, sagaId);
         } else {
+          if (expectedVersion != null && expectedVersion !== 0) {
+            this.db.exec('ROLLBACK');
+            throw concurrentAccessError();
+          }
           const inserted = insertSaga.run(sagaId, saga.idempotencyKey || sagaId, snapshot, 1, now);
           if (inserted.changes === 0) {
             this.db.exec('ROLLBACK');
@@ -410,6 +437,7 @@ class SqliteStore {
       }
       throw e;
     }
+    saga._expectedVersion = nextVersion;
     this._versions[sagaId] = nextVersion;
     this.sagas[sagaId] = JSON.parse(snapshot);
     if (saga._pendingEvent) delete saga._pendingEvent;
@@ -429,8 +457,6 @@ class SqliteStore {
       const res = this.db.prepare('DELETE FROM sagas WHERE saga_id = ?').run(sagaId);
       deleted = res.changes > 0;
       if (paymentId) {
-        // Only delete the rail payment belonging to this saga; previously
-        // comparing payment_id NOT IN (SELECT saga_id FROM sagas) wiped all rows.
         this.db.prepare('DELETE FROM rail_payments WHERE payment_id = ?').run(paymentId);
       }
       this.db.exec('COMMIT');

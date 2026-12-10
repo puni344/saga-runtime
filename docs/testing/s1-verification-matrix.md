@@ -24,9 +24,21 @@
 npm ci
 npm test
 npm run coverage
+node scripts/bench-persistence.js
 ```
 
-## 3. Coverage Limitations & Exclusions
+## 3. S1.1 Targeted Mutation & Paired Benchmark Notes
+
+- **Targeted mutations (13 critical invariants challenged in isolated temp copy):**
+  - Killed immediately: Version CAS (`M01`), Conflicting idempotency amount (`M03`), Debit dedup (`M04`), Unresolved retry block (`M06`), Review denial block (`M07`), Scoped delete (`M09`), Webhook HMAC verify (`M10`), Event dedup (`M11`), AI hard-rule block (`M12`), Pre-execution async guard (`M13`).
+  - Equivalent mutant under SQLite `UNIQUE(idempotency_key)`: Skipping `_findByIdempotency()` alone (`M02`) was absorbed by DB constraint fallback; removing both (`M02b`) was killed.
+  - Initially surviving mutants converted to regression tests in `tests/s1-1-hardening.test.js` and verified killed: Failed-refund duplicate compensation guard (`M05`) and mid-save SQLite `ROLLBACK` cleanup (`M08`).
+- **Paired alternating benchmark (`scripts/bench-persistence.js`, Node `v24.19.0`, `win32/x64`, 6 paired AB/BA trials x 60 ops, 15 warmup ops, `journal_mode=DELETE`):**
+  - `syncBaseline`: median `376.971 ms` (`IQR 46.816 ms`), `148 ops/sec` (`p50: 6.034 ms`, `p95: 7.385 ms`).
+  - `asyncAdapter`: median `359.672 ms` (`IQR 48.583 ms`), `159.3 ops/sec` (`p50: 5.826 ms`, `p95: 7.148 ms`).
+  - Prior zero-overhead claim withdrawn: SQLite disk-commit variance (`~47–49 ms` IQR per 60-op batch) dominates micro-overhead; no material regression was observed on this synchronous disk workload.
+
+## 4. Coverage Limitations & Exclusions
 
 - `tests/process-restart.test.js` and `tests/webhook.test.js` intentionally send `SIGKILL` to prove crash recovery; `SIGKILL` terminates Node before exit-time `NODE_V8_COVERAGE` flushing. `tests/http-coverage.test.js` covers all HTTP endpoints using graceful IPC/`SIGTERM` shutdown so `c8` captures `src/server.js` accurately without weakening `SIGKILL` tests.
 - `src/ai/evaluate.js` and live `LLMRiskAnalyzer` network execution against real paid APIs remain excluded from CI; `LLMRiskAnalyzer` HTTP paths are covered via mocked `global.fetch` in `tests/characterization.test.js`.

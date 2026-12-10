@@ -29,6 +29,15 @@ function send(res, code, body, type = 'application/json; charset=utf-8') {
   res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' });
   res.end(type.startsWith('application/json') ? JSON.stringify(body) : body);
 }
+function mapErrorToStatus(err) {
+  const code = err?.code || '';
+  const msg = String(err?.message || '');
+  if (code === 'CONCURRENT_ACCESS' || msg.startsWith('CONCURRENT_ACCESS')) return 409;
+  if (code === 'BODY_TOO_LARGE' || msg === 'BODY_TOO_LARGE') return 413;
+  if (code === 'PERSISTED_STATE_CORRUPT' || code === 'STORE_NOT_READY' ||
+      msg.startsWith('PERSISTED_STATE_CORRUPT') || msg.startsWith('STORE_NOT_READY')) return 503;
+  return 400;
+}
 function body(req, maxBytes = 1 << 20) {
   return new Promise((resolve, reject) => {
     let s = '';
@@ -70,6 +79,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && req.url === '/api/attempt') {
       const { sagaId } = await body(req);
+      if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' });
       const engine = await adapter.load(sagaId);
       if (!engine) return send(res, 404, { error: 'Saga not found' });
       const result = await adapter.withLock(sagaId, () => engine.attempt());
@@ -77,16 +87,17 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && req.url === '/api/reconcile') {
       const { sagaId } = await body(req);
+      if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' });
       const engine = await adapter.load(sagaId);
       if (!engine) return send(res, 404, { error: 'Saga not found' });
       await adapter.withLock(sagaId, async () => {
         await engine.reconcileAsync();
-        await adapter.save(engine);
       });
       return send(res, 200, engine.toResult());
     }
     if (req.method === 'POST' && req.url === '/api/retry') {
       const { sagaId } = await body(req);
+      if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' });
       const engine = await adapter.load(sagaId);
       if (!engine) return send(res, 404, { error: 'Saga not found' });
       const result = await adapter.withLock(sagaId, () => engine.retry());
@@ -94,11 +105,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && req.url === '/api/compensate') {
       const { sagaId, reason } = await body(req);
+      if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' });
       const engine = await adapter.load(sagaId);
       if (!engine) return send(res, 404, { error: 'Saga not found' });
       await adapter.withLock(sagaId, async () => {
         await engine.compensateAsync(reason || 'manual compensation');
-        await adapter.save(engine);
       });
       return send(res, 200, engine.toResult());
     }
@@ -173,6 +184,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && req.url === '/api/review') {
       const { sagaId, decision: reviewAction } = await body(req);
+      if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' });
       const engine = await adapter.load(sagaId);
       if (!engine) return send(res, 404, { error: 'Saga not found' });
       if (reviewAction !== 'approve' && reviewAction !== 'deny') return send(res, 400, { error: 'decision must be approve or deny' });
@@ -212,12 +224,13 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && req.url === '/api/events') {
       return send(res, 200, { events: await adapter.listEvents() });
     }
+    if (req.url.startsWith('/api/')) return send(res, 404, { error: 'Not found' });
     const clean = req.url.split('?')[0];
     const file = clean === '/' ? path.join(root, 'index.html') : path.join(root, clean);
     if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return send(res, 404, { error: 'not found' });
     const ext = path.extname(file);
     send(res, 200, fs.readFileSync(file), mime[ext] || 'application/octet-stream');
-  } catch (e) { send(res, 400, { error: e.message }); }
+  } catch (e) { send(res, mapErrorToStatus(e), { error: e instanceof SyntaxError ? 'INVALID_JSON' : e.message }); }
 });
 
 server.listen(port, () => console.log(`Saga Runtime v3 running on http://localhost:${port}`));

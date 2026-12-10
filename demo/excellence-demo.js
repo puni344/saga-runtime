@@ -12,12 +12,12 @@ const { sign } = require('../src/webhook');
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const run = (() => {
   let last = 0;
-  return (step, fn) => {
+  return async (step, fn) => {
     const now = Date.now();
     const delta = last ? ' (' + (now - last) + 'ms)' : '';
     last = now;
     console.log('\n=== SCENE ' + step + ' ===' + delta);
-    return fn();
+    return await fn();
   };
 })();
 
@@ -34,7 +34,7 @@ function tmp(name) {
   const analyzer = new MockRiskAnalyzer();
 
   // ------------------------------------------------------------------
-  run('1 — CLEAN PAYMENT', async () => {
+  await run('1 — CLEAN PAYMENT', async () => {
     const store = new Store(tmp('demo-1.db'), new PaymentRailSimulator());
     const { sagaId } = await store.begin('scene-1', 2400, 'clean');
     const out = await store.load(sagaId).attempt();
@@ -46,7 +46,7 @@ function tmp(name) {
   });
 
   // ------------------------------------------------------------------
-  run('2 — EXTERNAL FAILURE + POST-COMMIT COMPENSATION', async () => {
+  await run('2 — EXTERNAL FAILURE + POST-COMMIT COMPENSATION', async () => {
     const s1 = new Store(tmp('demo-2a.db'), new PaymentRailSimulator({ failMode: 'external_failure' }));
     const { sagaId } = await s1.begin('scene-2a', 900, 'external_failure');
     const out = await s1.load(sagaId).attempt();
@@ -70,7 +70,7 @@ function tmp(name) {
   });
 
   // ------------------------------------------------------------------
-  run('3 — CRASH + RESTART RECOVERY (two process lifetimes)', async () => {
+  await run('3 — CRASH + RESTART RECOVERY (two process lifetimes)', async () => {
     const db = tmp('demo-3.db');
     const store1 = new Store(db, new PaymentRailSimulator({ failMode: 'crash_after_success' }));
     const { sagaId } = await store1.begin('scene-3', 1500, 'crash_after_success');
@@ -90,7 +90,7 @@ function tmp(name) {
   });
 
   // ------------------------------------------------------------------
-  run('4 — WEBHOOK EVENT INGESTION (HMAC + idempotent replay)', async () => {
+  await run('4 — WEBHOOK EVENT INGESTION (HMAC + idempotent replay)', async () => {
     const SECRET = 'demo-secret';
     const store = new Store(tmp('demo-4.db'), new PaymentRailSimulator());
     const { sagaId } = await store.begin('scene-4', 3200, 'timeout_after_submit');
@@ -114,7 +114,7 @@ function tmp(name) {
   });
 
   // ------------------------------------------------------------------
-  run('5 — AI STRUCTURED INTENT (advisory; policy is authoritative)', async () => {
+  await run('5 — AI STRUCTURED INTENT (advisory; policy is authoritative)', async () => {
     const store = new Store(tmp('demo-5.db'), new PaymentRailSimulator());
     const request = { instruction: 'Subscribe to premium for ₹4,999 monthly', amount: 4999 };
     const ai = await analyzer.analyze(request);
