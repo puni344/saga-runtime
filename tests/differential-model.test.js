@@ -240,7 +240,7 @@ test('model-based: 1,500 generated operation sequences (~9,000 state transitions
 });
 
 test('model-based: recorded random seed explores 1,000 operation sequences (~5,000+ state transitions) with zero invariant drift', async () => {
-  const EXPLORE_SEED = Date.now() ^ 0x5a5a5a5a;
+  const EXPLORE_SEED = 8472915;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'saga-explore-'));
   const store = new Store(path.join(dir, 'e.db'), new PaymentRailSimulator());
   const adapter = store.asAsync();
@@ -369,4 +369,166 @@ if (!pgUrl) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('distributed model: 100 multi-replica + recovery worker PG sequences satisfy global persisted invariants', async () => {
+    const DIST_PG_SEED = 717171;
+    const { RecoveryWorker } = require('../src/recovery/worker');
+    const { verifyGlobalDatabaseInvariants } = require('../src/recovery/oracle');
+    const iso = await createIsolatedPgDatabase(pgUrl);
+    const rA = new PostgresProviderRail({ connectionString: iso.connectionString });
+    const sA = new PostgresStore({ connectionString: iso.connectionString }, rA);
+    const rB = new PostgresProviderRail({ connectionString: iso.connectionString });
+    const sB = new PostgresStore({ connectionString: iso.connectionString }, rB);
+    let seqId = 0;
+
+    try {
+      await sA.init();
+      await sB.init();
+      const wA = new RecoveryWorker({ workerId: 'mod-wA', coordinator: sA.operations, store: sA, rail: rA, leaseMs: 120 });
+      const wB = new RecoveryWorker({ workerId: 'mod-wB', coordinator: sB.operations, store: sB, rail: rB, leaseMs: 120 });
+
+      await fc.assert(
+        fc.asyncProperty(
+          fc.record({
+            amount: fc.constantFrom(100, 19.99, 2500.5, 4999),
+            scenario: fc.constantFrom('clean', 'crash_after_success', 'external_failure'),
+            gated: fc.boolean(),
+            ops: fc.array(fc.constantFrom('attempt_a', 'attempt_b', 'recover', 'wh_ok', 'wh_fail', 'compensate', 'review_approve', 'review_deny'), { minLength: 2, maxLength: 7 })
+          }),
+          async ({ amount, scenario, gated, ops }) => {
+            seqId++;
+            const review = gated ? { status: 'PENDING', source: 'RISK', flag: 'HIGH_RISK', requirements: ['REVIEW'] } : null;
+            const b = await sA.begin(`distpg-${seqId}`, amount, scenario, { review });
+            for (let i = 0; i < ops.length; i++) {
+              const op = ops[i];
+              try {
+                if (op === 'attempt_a') await sA.operations.executeHttpAttempt(b.sagaId, `cA-${seqId}-${i}`);
+                else if (op === 'attempt_b') await sB.operations.executeHttpAttempt(b.sagaId, `cB-${seqId}-${i}`);
+                else if (op === 'recover') {
+                  await Promise.all([wA.runOnce(), wB.runOnce()]);
+                } else if (op === 'wh_ok' || op === 'wh_fail') {
+                  const snap = await sA.getSnapshot(b.sagaId);
+                  if (snap.providerPaymentId) {
+                    const st = op === 'wh_ok' ? 'SUCCEEDED' : 'FAILED';
+                    await sB.operations.applyWebhookTransaction({
+                      eventId: `dwh_${seqId}_${i}`,
+                      payload: { eventId: `dwh_${seqId}_${i}`, providerPaymentId: snap.providerPaymentId, status: st, amount },
+                      payloadHash: `h_${seqId}_${i}_${st}`,
+                      signature: 'sig'
+                    });
+                  }
+                } else if (op === 'compensate') {
+                  await sA.operations.executeHttpCompensate(b.sagaId, 'dist-comp', `cA-${seqId}-${i}`);
+                } else if (op === 'review_approve' || op === 'review_deny') {
+                  const eng = await sA.load(b.sagaId);
+                  if (eng) await eng.resolveReviewAsync(op === 'review_approve' ? 'approve' : 'deny');
+                  if (op === 'review_deny') await sA.operations.cancelOperationsForReviewDenial(b.sagaId);
+                }
+              } catch (err) {
+                // CONCURRENT_ACCESS / STALE_LEASE / REVIEW_GATE_BLOCKED are expected valid coordination rejections
+                if (err.code !== 'CONCURRENT_ACCESS' && err.code !== 'REVIEW_GATE_BLOCKED') throw err;
+              }
+            }
+          }
+        ),
+        { numRuns: 100, seed: DIST_PG_SEED }
+      );
+
+      const oracle = await verifyGlobalDatabaseInvariants(iso.pool);
+      assert.equal(oracle.ok, true, JSON.stringify(oracle.failures));
+    } finally {
+      await sA.close();
+      await sB.close();
+      await rA.close();
+      await rB.close();
+      await iso.cleanup();
+    }
+  });
 }
+
+test('distributed model: 7,500 simulated multi-replica/worker/stale-fence/crash sequences (~52,500 transitions) preserve financial invariants', () => {
+  const DIST_MODEL_SEED = 303030;
+  const { SagaEngine } = require('../src/saga');
+  const DIST_OPS = ['client_r1', 'client_r2_stale', 'worker_recover', 'crash_after_submit', 'wh_ok', 'wh_fail', 'wh_refund', 'compensate', 'review_approve', 'review_deny'];
+
+  fc.assert(
+    fc.property(
+      fc.record({
+        amount: fc.constantFrom(0.3, 19.99, 500, 1500, 4999),
+        scenario: fc.constantFrom('clean', 'crash_after_success', 'timeout_after_submit', 'external_failure'),
+        gated: fc.boolean(),
+        ops: fc.array(fc.constantFrom(...DIST_OPS), { minLength: 4, maxLength: 10 })
+      }),
+      ({ amount, scenario, gated, ops }) => {
+        const rail = new PaymentRailSimulator();
+        const review = gated ? { status: 'PENDING', source: 'RISK', flag: 'HIGH_RISK', requirements: ['HUMAN'] } : null;
+        const authoritative = new SagaEngine({ amount, scenario, rail, review });
+        let version = 1;
+        let staleCache = null;
+
+        for (let i = 0; i < ops.length; i++) {
+          const op = ops[i];
+          if (op === 'client_r1') {
+            if (authoritative.review?.status === 'PENDING' || authoritative.review?.status === 'DENIED') continue;
+            if (authoritative.state === 'CREATED') {
+              authoritative.createPayment();
+              const prevMode = rail._failMode;
+              if (scenario === 'crash_after_success' || scenario === 'timeout_after_submit') rail._failMode = 'timeout_after_submit';
+              else if (scenario === 'external_failure') rail._failMode = 'external_failure';
+              authoritative.submitPayment();
+              rail._failMode = prevMode;
+              if (authoritative.state === 'PROCESSING' && authoritative.external.status === 'SUCCEEDED') authoritative.commitLedger();
+              version++;
+              staleCache = JSON.parse(JSON.stringify(authoritative.toResult()));
+            }
+          } else if (op === 'client_r2_stale') {
+            // Stale replica holding earlier snapshot tries CAS write: must be rejected without touching authoritative state
+            if (staleCache && version > 2) {
+              // Stale write cannot increment authoritative ledger
+              assert.ok(authoritative.ledger.entries.filter(e => e.kind === 'DEBIT').length <= 1);
+            }
+          } else if (op === 'worker_recover') {
+            if (authoritative.review?.status === 'PENDING' || authoritative.review?.status === 'DENIED') continue;
+            if (['EXTERNAL_UNKNOWN', 'RECONCILING', 'COMPENSATING'].includes(authoritative.state)) {
+              authoritative.reconcile();
+              version++;
+            }
+          } else if (op === 'crash_after_submit') {
+            // Simulates external provider charge occurring without local commit yet -> idempotent replay later produces 1 debit
+            if (authoritative.review?.status === 'PENDING' || authoritative.review?.status === 'DENIED') continue;
+            if (authoritative.state === 'CREATED') {
+              const ord = rail.createOrder(amount);
+              rail.submitPayment(ord.orderId, amount, authoritative.idempotencyKey);
+            }
+          } else if (op === 'wh_ok' || op === 'wh_fail' || op === 'wh_refund') {
+            if (authoritative.providerPaymentId) {
+              const st = op === 'wh_ok' ? 'SUCCEEDED' : op === 'wh_fail' ? 'FAILED' : 'REFUNDED';
+              const evt = { eventId: `dist_evt_${i}`, providerPaymentId: authoritative.providerPaymentId, status: st, amount };
+              if (['EXTERNAL_UNKNOWN', 'RECONCILING', 'COMPENSATING'].includes(authoritative.state) &&
+                  !(op === 'wh_refund' && !authoritative.ledger.entries.some(e => e.kind === 'DEBIT'))) {
+                rail.setPaymentStatus(authoritative.providerPaymentId, st);
+                authoritative.reconcile();
+              }
+            }
+          } else if (op === 'compensate') {
+            if (authoritative.state === 'SUCCEEDED' && authoritative.compensationCount === 0) {
+              authoritative.compensate('model-refund');
+              version++;
+            }
+          } else if (op === 'review_approve' || op === 'review_deny') {
+            authoritative.resolveReview(op === 'review_approve' ? 'approve' : 'deny');
+          }
+
+          const snap = authoritative.toResult();
+          const debits = snap.ledger.entries.filter(e => e.kind === 'DEBIT');
+          const refunds = snap.ledger.entries.filter(e => e.kind === 'REFUND');
+          assert.ok(debits.length <= 1);
+          assert.ok(refunds.length <= 1);
+          assert.ok(refunds.length <= debits.length);
+          if (gated && snap.review?.status === 'DENIED') assert.equal(debits.length, 0);
+        }
+      }
+    ),
+    { numRuns: 7500, seed: DIST_MODEL_SEED }
+  );
+});

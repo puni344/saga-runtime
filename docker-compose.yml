@@ -1,0 +1,81 @@
+services:
+  postgres:
+    image: postgres:16.16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-saga}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-saga_local_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-saga_runtime}
+    ports:
+      - "127.0.0.1:${PG_HOST_PORT:-15433}:5432"
+    volumes:
+      - saga_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-saga} -d ${POSTGRES_DB:-saga_runtime}"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    mem_limit: 512m
+    restart: unless-stopped
+
+  replica-a:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      PORT: "3000"
+      REPLICA_ID: replica-a
+      STORE_BACKEND: postgres
+      DATABASE_URL: postgres://${POSTGRES_USER:-saga}:${POSTGRES_PASSWORD:-saga_local_dev}@postgres:5432/${POSTGRES_DB:-saga_runtime}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-local-compose-webhook-secret}
+      RECOVERY_WORKER_ENABLED: "true"
+      RECOVERY_INTERVAL_MS: ${RECOVERY_INTERVAL_MS:-250}
+      RECOVERY_LEASE_MS: ${RECOVERY_LEASE_MS:-2000}
+      PG_POOL_MAX: "8"
+      PG_PROVIDER_POOL_MAX: "4"
+      SHUTDOWN_DEADLINE_MS: "2500"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 256m
+    stop_grace_period: 5s
+    restart: unless-stopped
+
+  replica-b:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      PORT: "3000"
+      REPLICA_ID: replica-b
+      STORE_BACKEND: postgres
+      DATABASE_URL: postgres://${POSTGRES_USER:-saga}:${POSTGRES_PASSWORD:-saga_local_dev}@postgres:5432/${POSTGRES_DB:-saga_runtime}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-local-compose-webhook-secret}
+      RECOVERY_WORKER_ENABLED: "true"
+      RECOVERY_INTERVAL_MS: ${RECOVERY_INTERVAL_MS:-250}
+      RECOVERY_LEASE_MS: ${RECOVERY_LEASE_MS:-2000}
+      PG_POOL_MAX: "8"
+      PG_PROVIDER_POOL_MAX: "4"
+      SHUTDOWN_DEADLINE_MS: "2500"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 256m
+    stop_grace_period: 5s
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "127.0.0.1:${NGINX_HOST_PORT:-18080}:80"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      replica-a:
+        condition: service_healthy
+      replica-b:
+        condition: service_healthy
+    mem_limit: 64m
+    restart: unless-stopped
+
+volumes:
+  saga_pg_data:
