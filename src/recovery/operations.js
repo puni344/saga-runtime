@@ -44,7 +44,7 @@ class OperationCoordinator {
       await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
       try {
         const sagaRes = await client.query(
-          'SELECT saga_id, idempotency_key, amount_minor, state, snapshot, version FROM sagas WHERE saga_id = $1 FOR UPDATE',
+          'SELECT saga_id, idempotency_key, amount_minor, state, snapshot, version, fencing_token FROM sagas WHERE saga_id = $1 FOR UPDATE',
           [sagaId]
         );
         if (sagaRes.rows.length === 0) {
@@ -86,28 +86,30 @@ class OperationCoordinator {
             if (this.telemetry) this.telemetry.inc('version_conflicts_total');
             throw createPersistenceError(PERSISTENCE_ERRORS.CONCURRENT_ACCESS, 'CONCURRENT_ACCESS: operation actively leased by another replica');
           }
+          const nextFence = Math.max(Number(sRow.fencing_token || 0), Number(opRow.fencing_token || 0)) + 1;
           const upd = await client.query(
             `UPDATE payment_operations
                 SET status = 'CLAIMED',
                     lease_owner = $1,
                     lease_expires_at = NOW() + ($2::text || ' milliseconds')::interval,
-                    fencing_token = fencing_token + 1,
+                    fencing_token = $3,
                     attempt_count = attempt_count + 1,
                     updated_at = NOW()
-              WHERE operation_id = $3
+              WHERE operation_id = $4
               RETURNING *`,
-            [leaseOwner, Math.max(50, Number(leaseMs)), opRow.operation_id]
+            [leaseOwner, Math.max(50, Number(leaseMs)), nextFence, opRow.operation_id]
           );
           opRow = upd.rows[0];
         } else {
+          const initialFence = Number(sRow.fencing_token || 0) + 1;
           const ins = await client.query(
             `INSERT INTO payment_operations (
                operation_id, saga_id, operation_type, idempotency_key, amount_decimal,
                provider_payment_id, status, attempt_count, max_attempts, fencing_token,
                lease_owner, lease_expires_at, authorized_by
              ) VALUES (
-               $1, $2, $3, $4, $5, $6, 'CLAIMED', 1, $7, 1, $8,
-               NOW() + ($9::text || ' milliseconds')::interval, $10
+               $1, $2, $3, $4, $5, $6, 'CLAIMED', 1, $7, $8, $9,
+               NOW() + ($10::text || ' milliseconds')::interval, $11
              )
              RETURNING *`,
             [
@@ -118,6 +120,7 @@ class OperationCoordinator {
               scaledToPgString(parseMoneyScaled(sRow.amount_minor)),
               snapshot.paymentId || null,
               maxAttempts,
+              initialFence,
               leaseOwner,
               Math.max(50, Number(leaseMs)),
               authorizedBy
@@ -273,7 +276,10 @@ class OperationCoordinator {
               SET status = 'CLAIMED',
                   lease_owner = $1,
                   lease_expires_at = NOW() + ($2::text || ' milliseconds')::interval,
-                  fencing_token = fencing_token + 1,
+                  fencing_token = GREATEST(
+                    payment_operations.fencing_token,
+                    (SELECT fencing_token FROM sagas WHERE sagas.saga_id = payment_operations.saga_id)
+                  ) + 1,
                   attempt_count = attempt_count + 1,
                   updated_at = NOW()
             WHERE operation_id = ANY($3::text[])
@@ -311,6 +317,25 @@ class OperationCoordinator {
     try {
       await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
       try {
+        // Canonical lock order across ALL coordinator transactions:
+        // 1) sagas FOR UPDATE, 2) payment_operations FOR UPDATE.
+        // Preserving this global order prevents AB-BA deadlocks (40P01) under concurrent storms.
+        let targetSagaId = sagaId;
+        if (!targetSagaId) {
+          const idRes = await client.query('SELECT saga_id FROM payment_operations WHERE operation_id = $1', [operationId]);
+          if (idRes.rows.length === 0) {
+            await client.query('ROLLBACK');
+            throw staleLeaseError('STALE_LEASE: operation not found');
+          }
+          targetSagaId = idRes.rows[0].saga_id;
+        }
+
+        const sagaRes = await client.query('SELECT snapshot, version, fencing_token FROM sagas WHERE saga_id = $1 FOR UPDATE', [targetSagaId]);
+        if (sagaRes.rows.length === 0) {
+          await client.query('ROLLBACK');
+          throw createPersistenceError(PERSISTENCE_ERRORS.CONCURRENT_ACCESS, 'Saga missing during finalization');
+        }
+
         const opRes = await client.query('SELECT * FROM payment_operations WHERE operation_id = $1 FOR UPDATE', [operationId]);
         if (opRes.rows.length === 0) {
           await client.query('ROLLBACK');
@@ -323,11 +348,6 @@ class OperationCoordinator {
           throw staleLeaseError(`STALE_LEASE: expected fence=${fencingToken}/owner=${leaseOwner}, actual fence=${op.fencing_token}/owner=${op.lease_owner}`);
         }
 
-        const sagaRes = await client.query('SELECT snapshot, version, fencing_token FROM sagas WHERE saga_id = $1 FOR UPDATE', [sagaId]);
-        if (sagaRes.rows.length === 0) {
-          await client.query('ROLLBACK');
-          throw createPersistenceError(PERSISTENCE_ERRORS.CONCURRENT_ACCESS, 'Saga missing during finalization');
-        }
         const sRow = sagaRes.rows[0];
         const currentVersion = Number(sRow.version);
         if (expectedVersion != null && currentVersion !== Number(expectedVersion)) {
@@ -370,7 +390,7 @@ class OperationCoordinator {
             engine.providerPaymentId || providerPaymentId || null,
             scaledToPgString(parseMoneyScaled(engine.amount)),
             Number(fencingToken),
-            sagaId,
+            targetSagaId,
             currentVersion
           ]
         );
@@ -452,6 +472,17 @@ class OperationCoordinator {
     try {
       await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
       try {
+        // Canonical lock order: sagas FOR UPDATE before payment_operations FOR UPDATE.
+        const idRes = await client.query('SELECT saga_id FROM payment_operations WHERE operation_id = $1', [operationId]);
+        if (idRes.rows.length === 0) {
+          await client.query('ROLLBACK');
+          return { staleLease: true };
+        }
+        const targetSagaId = idRes.rows[0].saga_id;
+        const sRes = (sagaStateUpdate && targetSagaId)
+          ? await client.query('SELECT snapshot, version FROM sagas WHERE saga_id = $1 FOR UPDATE', [targetSagaId])
+          : null;
+
         const opRes = await client.query('SELECT * FROM payment_operations WHERE operation_id = $1 FOR UPDATE', [operationId]);
         if (opRes.rows.length === 0) {
           await client.query('ROLLBACK');
@@ -480,36 +511,33 @@ class OperationCoordinator {
           [effectiveStatus, providerPaymentId, providerRefundId, exhausted ? 0 : Math.max(0, Number(backoffMs)), errorMessage, operationId, Number(fencingToken)]
         );
 
-        if (sagaStateUpdate && op.saga_id) {
-          const sRes = await client.query('SELECT snapshot, version FROM sagas WHERE saga_id = $1 FOR UPDATE', [op.saga_id]);
-          if (sRes.rows.length > 0) {
-            const snap = typeof sRes.rows[0].snapshot === 'string' ? JSON.parse(sRes.rows[0].snapshot) : JSON.parse(JSON.stringify(sRes.rows[0].snapshot));
-            if (sagaStateUpdate.state && (sagaStateUpdate.allowFromSucceeded ? snap.state !== 'REFUNDED' : !['SUCCEEDED', 'REFUNDED'].includes(snap.state))) {
-              snap.state = sagaStateUpdate.state;
-            }
-            if (sagaStateUpdate.externalStatus) snap.external.status = sagaStateUpdate.externalStatus;
-            if (providerPaymentId && !snap.paymentId) {
-              snap.paymentId = providerPaymentId;
-              snap.providerPaymentId = providerPaymentId;
-              snap.external.paymentId = providerPaymentId;
-            }
-            if (sagaStateUpdate.compensationCount != null) snap.compensationCount = sagaStateUpdate.compensationCount;
-            if (sagaStateUpdate.timelineEntry) {
-              snap.timeline = snap.timeline || [];
-              snap.timeline.push({ t: new Date().toISOString(), state: snap.state, ...sagaStateUpdate.timelineEntry });
-            }
-            await client.query(
-              `UPDATE sagas
-                  SET snapshot = $1::jsonb,
-                      state = $2,
-                      provider_payment_id = COALESCE($3, provider_payment_id),
-                      version = version + 1,
-                      fencing_token = GREATEST(fencing_token, $4),
-                      updated_at = NOW()
-                WHERE saga_id = $5`,
-              [JSON.stringify(snap), snap.state, providerPaymentId, Number(fencingToken), op.saga_id]
-            );
+        if (sRes && sRes.rows.length > 0) {
+          const snap = typeof sRes.rows[0].snapshot === 'string' ? JSON.parse(sRes.rows[0].snapshot) : JSON.parse(JSON.stringify(sRes.rows[0].snapshot));
+          if (sagaStateUpdate.state && (sagaStateUpdate.allowFromSucceeded ? snap.state !== 'REFUNDED' : !['SUCCEEDED', 'REFUNDED'].includes(snap.state))) {
+            snap.state = sagaStateUpdate.state;
           }
+          if (sagaStateUpdate.externalStatus) snap.external.status = sagaStateUpdate.externalStatus;
+          if (providerPaymentId && !snap.paymentId) {
+            snap.paymentId = providerPaymentId;
+            snap.providerPaymentId = providerPaymentId;
+            snap.external.paymentId = providerPaymentId;
+          }
+          if (sagaStateUpdate.compensationCount != null) snap.compensationCount = sagaStateUpdate.compensationCount;
+          if (sagaStateUpdate.timelineEntry) {
+            snap.timeline = snap.timeline || [];
+            snap.timeline.push({ t: new Date().toISOString(), state: snap.state, ...sagaStateUpdate.timelineEntry });
+          }
+          await client.query(
+            `UPDATE sagas
+                SET snapshot = $1::jsonb,
+                    state = $2,
+                    provider_payment_id = COALESCE($3, provider_payment_id),
+                    version = version + 1,
+                    fencing_token = GREATEST(fencing_token, $4),
+                    updated_at = NOW()
+              WHERE saga_id = $5`,
+            [JSON.stringify(snap), snap.state, providerPaymentId, Number(fencingToken), targetSagaId]
+          );
         }
 
         await client.query('COMMIT');
@@ -645,6 +673,9 @@ class OperationCoordinator {
 
     if (process.env.SAGA_DEBUG_PHASES === '1') {
       process.stdout.write(`PHASE:AFTER_PROVIDER_COMMIT:${sagaId}:${op.operationId}\n`);
+      if (process.env.SAGA_HOLD_AFTER_PROVIDER_MS) {
+        await new Promise(r => setTimeout(r, Number(process.env.SAGA_HOLD_AFTER_PROVIDER_MS)));
+      }
     }
 
     if (snap.faultPoint === 'after_ack_before_local_commit' && !snap.faultSimulated && submitRes.status === 'SUCCEEDED') {
