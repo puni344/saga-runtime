@@ -2,7 +2,7 @@
 
 A fault-tolerant **payment & refund orchestration runtime** demonstrating effectively-once financial state recovery across multiple stateless Node.js replicas, shared PostgreSQL 16 (with a `node:sqlite` reference adapter), hardened API security, and deterministic AI safety gating.
 
-> **Disclaimer (Simulated Provider & Local Verification):** Financial charges and refunds execute against an independently durable **simulated payment provider** (`provider_sim.*` tables in PostgreSQL / `PaymentRailSimulator` in SQLite), not live banking networks or PCI-certified rails. Benchmarks and chaos suites reflect local Docker Desktop runs, and GitHub Actions CI workflows are locally verified and **pending** hosted GitHub execution until pushed.
+> **Disclaimer (Simulated Provider & Verification Scope):** Financial charges and refunds execute against an independently durable **simulated payment provider** (`provider_sim.*` tables in PostgreSQL / `PaymentRailSimulator` in SQLite), not live banking networks or PCI-certified rails. Benchmarks and chaos suites reflect local Docker Desktop runs; automated SQLite, PG16 distributed/mutation, and Docker supply-chain jobs run in GitHub Actions CI.
 
 ---
 
@@ -22,7 +22,7 @@ flowchart LR
     AI_EXT[Optional External LLM] -.->|Untrusted Interpretation| R1
     NX --> R1[Stateless Replica A + RecoveryWorker]
     NX --> R2[Stateless Replica B + RecoveryWorker]
-    R1 -->|DML Only: saga_app| PG[(PostgreSQL 16: public.* & provider_sim.*)]
+    R1 -->|DML Only: saga_app| PG[("PostgreSQL 16: public.* & provider_sim.*")]
     R2 -->|DML Only: saga_app| PG
     MIG[pg-migrate Init Container] -->|Schema Owner: saga| PG
 ```
@@ -90,7 +90,7 @@ Full threat model in [`docs/security/threat-model.md`](docs/security/threat-mode
 
 | Verification Layer | Result & Scope | Reference |
 |---|---|---|
-| **Full Automated Suite (PG16)** | **447 / 447 passed**, `0` failed (`94.58%` lines, `82.56%` branch) | `npm run coverage` |
+| **Full Automated Suite (PG16)** | **448 / 448 passed**, `0` failed (`94.39%` lines, `82.16%` branch) | `npm run coverage` |
 | **Targeted PG Mutations** | **26 / 26 killed** in single batch run (`0` survived; targeted suite, not full AST mutation) | `npm run test:mutate` |
 | **Synthetic Domain & PG Campaigns** | Domain: `100k` intents, `10k` random failures, `25k` sequences / `161.8k` transitions (`0` violations); PG16: `2k` persisted intents (`0` violations) | [`s4-campaign-summary.json`](docs/benchmarks/s4-campaign-summary.json) |
 | **k6 Multi-Replica Benchmarks** *(Docker Desktop, `AUTH_MODE=enforced`, `saga_app`, `read_only`)* | Normal `10VU`: **`169 settled/s`** (`336.6 req/s`, `p95=63.3ms`); Refund `25VU`: **`111.4 refunds/s`** (`p95=151ms`); Sustained `60s`: **`155.7 settled/s`** (`9,341` payments); Replay `25VU`: **`1,241.8 req/s`** (`p95=41.3ms`); Retry storm `100VU`: **`1,339.2 req/s`** (`0` deadlocks). `26,501` sagas audited `oracle.ok: true` | [`s4-benchmark-summary.json`](docs/benchmarks/s4-benchmark-summary.json) |
@@ -114,7 +114,7 @@ npm run demo:excellence         # Runs 5-scene AI policy + crash recovery walkth
 ```bash
 # Requires PostgreSQL 16 running locally (see .env.example)
 export TEST_DATABASE_URL="postgres://saga_test:saga_test_pw@127.0.0.1:15434/saga_test_db"
-npm run coverage                # Full 447-test PG16 + c8 coverage suite
+npm run coverage                # Full 448-test PG16 + c8 coverage suite
 npm run test:security           # Security, least-privilege & wire-level TCP drop suite
 npm run test:mutate             # Full 26-mutant PG verification batch
 npm run demo:walkthrough        # 3-minute 2-replica PG16 crash + review + oracle walkthrough

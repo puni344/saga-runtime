@@ -420,15 +420,16 @@ if (!pgUrl) {
                 } else if (op === 'compensate') {
                   await sA.operations.executeHttpCompensate(b.sagaId, 'dist-comp', `cA-${seqId}-${i}`);
                 } else if (op === 'review_approve' || op === 'review_deny') {
-                  const eng = await sA.load(b.sagaId);
-                  if (eng) await eng.resolveReviewAsync(op === 'review_approve' ? 'approve' : 'deny');
-                  if (op === 'review_deny') await sA.operations.cancelOperationsForReviewDenial(b.sagaId);
+                  await sA.operations.resolveReviewTransaction(b.sagaId, op === 'review_approve' ? 'approve' : 'deny');
                 }
               } catch (err) {
                 // CONCURRENT_ACCESS / STALE_LEASE / REVIEW_GATE_BLOCKED are expected valid coordination rejections
                 if (err.code !== 'CONCURRENT_ACCESS' && err.code !== 'REVIEW_GATE_BLOCKED') throw err;
               }
             }
+            const { verifySagaPersistedInvariants } = require('../src/recovery/oracle');
+            const seqCheck = await verifySagaPersistedInvariants(iso.pool, b.sagaId);
+            assert.equal(seqCheck.ok, true, `per-sequence invariant failed at seqId=${seqId}: ${JSON.stringify(seqCheck)}`);
           }
         ),
         { numRuns: 100, seed: DIST_PG_SEED }
@@ -441,6 +442,68 @@ if (!pgUrl) {
       await sB.close();
       await rA.close();
       await rB.close();
+      await iso.cleanup();
+    }
+  });
+
+  test('regression PG: executeHttpCompensate reconciles EXTERNAL_UNKNOWN charges and closes open ops atomically', async () => {
+    const { verifySagaPersistedInvariants } = require('../src/recovery/oracle');
+    const iso = await createIsolatedPgDatabase(pgUrl);
+    const rail = new PostgresProviderRail({ connectionString: iso.connectionString });
+    const store = new PostgresStore({ connectionString: iso.connectionString }, rail);
+    try {
+      await store.init();
+      // 1) crash_after_success leaves external charge SUCCEEDED while saga is EXTERNAL_UNKNOWN.
+      // executeHttpCompensate must reconcile external truth and issue a real refund (-> REFUNDED),
+      // never fail closed into FAILED with a stranded provider charge or open op.
+      const b1 = await store.begin('reg-comp-ext-ok', 250, 'crash_after_success');
+      const a1 = await store.operations.executeHttpAttempt(b1.sagaId, 'reg-w1');
+      assert.equal(a1.state, 'EXTERNAL_UNKNOWN');
+      const c1 = await store.operations.executeHttpCompensate(b1.sagaId, 'operator cancel', 'reg-w1');
+      assert.equal(c1.state, 'REFUNDED');
+      assert.equal(c1.ledger.debit, 0);
+      assert.equal(c1.ledger.credit, 250);
+      assert.equal((await verifySagaPersistedInvariants(iso.pool, b1.sagaId)).ok, true);
+
+      // 2) timeout_after_submit also committed externally before dropping the response:
+      // executeHttpCompensate reconciles external truth and refunds instead of losing the charge.
+      const b2 = await store.begin('reg-comp-ext-timeout', 175, 'timeout_after_submit');
+      const a2 = await store.operations.executeHttpAttempt(b2.sagaId, 'reg-w2');
+      assert.equal(a2.state, 'EXTERNAL_UNKNOWN');
+      const c2 = await store.operations.executeHttpCompensate(b2.sagaId, 'operator cancel', 'reg-w2');
+      assert.equal(c2.state, 'REFUNDED');
+      assert.equal((await verifySagaPersistedInvariants(iso.pool, b2.sagaId)).ok, true);
+
+      // 2b) When provider remains UNKNOWN (e.g., temporary provider outage during reconcile),
+      // executeHttpCompensate MUST keep EXTERNAL_UNKNOWN rather than falsely closing FAILED.
+      const b2b = await store.begin('reg-comp-ext-still-unk', 180, 'timeout_after_submit');
+      const a2b = await store.operations.executeHttpAttempt(b2b.sagaId, 'reg-w2b');
+      assert.equal(a2b.state, 'EXTERNAL_UNKNOWN');
+      const origStatus = rail.getPaymentStatusAsync.bind(rail);
+      rail.getPaymentStatusAsync = async () => ({ status: 'UNKNOWN', paymentId: a2b.paymentId });
+      try {
+        const c2b = await store.operations.executeHttpCompensate(b2b.sagaId, 'operator cancel', 'reg-w2b');
+        assert.equal(c2b.state, 'EXTERNAL_UNKNOWN');
+      } finally {
+        rail.getPaymentStatusAsync = origStatus;
+      }
+      assert.equal((await verifySagaPersistedInvariants(iso.pool, b2b.sagaId)).ok, true);
+
+      // 3) Pre-submit pause (faultPoint: before_submit -> AUTHORIZED op): executeHttpCompensate
+      // fails cleanly and atomically closes the open PAYMENT_SUBMIT operation.
+      const b3 = await store.begin('reg-comp-before-submit', 90, 'clean');
+      const e3 = await store.load(b3.sagaId);
+      e3.faultPoint = 'before_submit';
+      await store.save(e3, e3._expectedVersion);
+      const a3 = await store.operations.executeHttpAttempt(b3.sagaId, 'reg-w3');
+      assert.equal(a3.state, 'AUTHORIZED');
+      const c3 = await store.operations.executeHttpCompensate(b3.sagaId, 'pre-submit cancel', 'reg-w3');
+      assert.equal(c3.state, 'FAILED');
+      const inv3 = await verifySagaPersistedInvariants(iso.pool, b3.sagaId);
+      assert.equal(inv3.ok, true, JSON.stringify(inv3));
+    } finally {
+      await store.close();
+      await rail.close();
       await iso.cleanup();
     }
   });

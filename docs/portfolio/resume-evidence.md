@@ -17,7 +17,7 @@
 ---
 
 ## 2. Verified Counts (Never Merged Across Categories)
-- **Named Automated Tests (PG16 mode, `npm run coverage`):** **447 passed, 0 failed, 0 skipped** (`48.74s`); **All files coverage:** `94.58%` lines/stmts, `82.56%` branch, `93.44%` functions.
+- **Named Automated Tests (PG16 mode, `npm run coverage`):** **448 passed, 0 failed, 0 skipped** (`81.31s` local Windows PG16 run); **All files coverage:** `94.39%` lines/stmts, `82.16%` branch, `93.46%` functions.
 - **Standalone SQLite Suite (`npm test`, no PG):** Runs identically across SQLite/unit/security/model suites with PG-only tests cleanly skipped when `TEST_DATABASE_URL` is unset.
 - **Targeted PostgreSQL/Distributed Mutations (`scripts/mutate-pg.js`):** **26 / 26 killed** in a single batch run (`0` survived, `0` invalid targets). *Note: targeted critical-invariant suite, not a formal whole-project AST mutation score.*
 - **Generated Property & Model Scenarios (`tests/differential-model.test.js`):** `10,670` sequences (`~66,000+` transitions) across deterministic seeds (`20261210`, `8472915`, `424242`, `717171`, `303030`).
@@ -49,7 +49,7 @@
 
 ### Top 3 General SWE Resume Bullets
 1. **Engineered a fault-tolerant PostgreSQL 16 & Node.js payment saga runtime (`puni344/saga-runtime`)** using durable pre-submit operation intents, expiring worker leases, monotonic fencing tokens, and canonical lock ordering, eliminating `40P01` deadlocks and recovering cleanly from genuine `SIGKILL`, container kills, and wire-level TCP `COMMIT` drops with zero duplicate debits.
-2. **Hardened multi-replica API, webhook, and database security behind Nginx** with deny-by-default scoped API keys, cross-tenant ownership isolation, spoof-resistant rate limiting, raw-byte HMAC secret rotation, least-privilege `saga_app` DML roles, and read-only containers—validating safety across **447 automated tests** (`94.1%` line coverage), **26/26 killed PostgreSQL mutations**, and an independent `BigInt` state oracle.
+2. **Hardened multi-replica API, webhook, and database security behind Nginx** with deny-by-default scoped API keys, cross-tenant ownership isolation, spoof-resistant rate limiting, raw-byte HMAC secret rotation, least-privilege `saga_app` DML roles, and read-only containers—validating safety across **448 automated tests** (`94.39%` line coverage), **26/26 killed PostgreSQL mutations**, and an independent `BigInt` state oracle.
 3. **Built reproducible k6 load, chaos, and 100k-scenario verification suites** reaching **169 settled payments/s** (`336.6 req/s`, `p95=63.3 ms`) and **1,241.8 replay req/s** (`p95=41.3 ms`) with **0 deadlocks** and **0 invariant violations** across `68,806` 10-minute soak cycles and `26,501` audited benchmark sagas.
 
 ### Alternative Backend-Focused Bullets

@@ -913,18 +913,90 @@ class OperationCoordinator {
     }, { telemetry: this.telemetry });
   }
 
-  async executeHttpCompensate(sagaId, reason, leaseOwner, { retryExisting = false } = {}) {
-    const pre = await this.store.load(sagaId);
+  async executeHttpCompensate(sagaId, reason, leaseOwner, { retryExisting = false, _reconciled = false } = {}) {
+    let pre = await this.store.load(sagaId);
     if (!pre) return null;
-    const debitEntries = pre.ledger.entries.filter(e => e.kind === 'DEBIT');
     if (!retryExisting && pre.compensationCount > 0) {
       pre._log('COMPENSATE_DUPLICATE_BLOCKED', { reason: 'already compensated', compensationCount: pre.compensationCount });
       await this.store.save(pre, pre._expectedVersion);
       return pre.toResult();
     }
-    if (debitEntries.length !== 1 || !['SUCCEEDED', 'COMPENSATING', 'EXTERNAL_UNKNOWN'].includes(pre.external.status) && !['SUCCEEDED', 'COMPENSATING'].includes(pre.state)) {
-      await pre.compensateAsync(reason);
-      return pre.toResult();
+    // Never mark an EXTERNAL_UNKNOWN / RECONCILING / PROCESSING saga FAILED via
+    // compensate before reconciling provider truth: a charge may already exist externally.
+    if (['EXTERNAL_UNKNOWN', 'RECONCILING', 'PROCESSING'].includes(pre.state)) {
+      if (!_reconciled) {
+        await this.executeHttpReconcile(sagaId, leaseOwner);
+        pre = await this.store.load(sagaId);
+        if (!pre) return null;
+      }
+      if (['EXTERNAL_UNKNOWN', 'RECONCILING', 'PROCESSING'].includes(pre.state)) {
+        return pre.toResult();
+      }
+    }
+    const debitEntries = pre.ledger.entries.filter(e => e.kind === 'DEBIT');
+    if (debitEntries.length !== 1 || (!['SUCCEEDED', 'COMPENSATING', 'EXTERNAL_UNKNOWN'].includes(pre.external.status) && !['SUCCEEDED', 'COMPENSATING'].includes(pre.state))) {
+      const txRes = await withCheckedOutClient(this.pool, async (client) => {
+        await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+        try {
+          const sRes = await client.query(
+            'SELECT saga_id, snapshot, version, fencing_token FROM sagas WHERE saga_id = $1 FOR UPDATE',
+            [sagaId]
+          );
+          if (sRes.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return { notFound: true };
+          }
+          const opsRes = await client.query(
+            'SELECT operation_id, operation_type, status, lease_owner, lease_expires_at FROM payment_operations WHERE saga_id = $1 FOR UPDATE',
+            [sagaId]
+          );
+          const activeSubmitLease = opsRes.rows.some(o =>
+            o.operation_type === 'PAYMENT_SUBMIT' &&
+            o.status === 'CLAIMED' &&
+            o.lease_owner &&
+            o.lease_expires_at &&
+            new Date(o.lease_expires_at).getTime() > Date.now()
+          );
+          if (activeSubmitLease) {
+            await client.query('ROLLBACK');
+            throw createPersistenceError(PERSISTENCE_ERRORS.CONCURRENT_ACCESS, 'CONCURRENT_ACCESS');
+          }
+          const sRow = sRes.rows[0];
+          const curVer = Number(sRow.version);
+          const curSagaFence = Number(sRow.fencing_token || 0);
+          const rawSnap = typeof sRow.snapshot === 'string' ? JSON.parse(sRow.snapshot) : JSON.parse(JSON.stringify(sRow.snapshot));
+          const { SagaEngine } = require('../saga');
+          const e = new SagaEngine({ data: rawSnap, store: this.store, rail: this.rail, expectedVersion: curVer });
+          if (['EXTERNAL_UNKNOWN', 'RECONCILING', 'PROCESSING', 'SUCCEEDED', 'COMPENSATING'].includes(e.state)) {
+            await client.query('ROLLBACK');
+            return { retryOuter: true };
+          }
+          if (e.state === 'REFUNDED') {
+            await client.query('COMMIT');
+            return { snapshot: e.toResult() };
+          }
+          // Safe pre-settlement cancellation/failure path (no external debit; closes open ops atomically).
+          e._runCompensation(reason);
+          const nextSnap = e.toResult();
+          const nextFence = await this._closeOpenOpsMonotonicFence(client, sagaId, curSagaFence, e.state);
+          await client.query(
+            `UPDATE sagas
+                SET snapshot = $1::jsonb, version = $2, state = $3, fencing_token = $4, updated_at = NOW()
+              WHERE saga_id = $5 AND version = $6`,
+            [JSON.stringify(nextSnap), curVer + 1, e.state, nextFence, sagaId, curVer]
+          );
+          await client.query('COMMIT');
+          return { snapshot: nextSnap };
+        } catch (err) {
+          try { await client.query('ROLLBACK'); } catch {}
+          throw err;
+        }
+      }, { telemetry: this.telemetry });
+      if (txRes.notFound) return null;
+      if (txRes.retryOuter) {
+        return this.executeHttpCompensate(sagaId, reason, leaseOwner, { retryExisting, _reconciled: true });
+      }
+      return txRes.snapshot;
     }
 
     if (retryExisting) {
