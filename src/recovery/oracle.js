@@ -1,4 +1,4 @@
-// Independent Persisted-State Correctness Oracle (S3 / S3.1).
+// Independent Persisted-State Correctness Oracle (S3 / S3.1 / S4).
 // Queries PostgreSQL application tables (public.sagas, public.payment_operations,
 // public.events) and external provider tables (provider_sim.payments, provider_sim.refunds)
 // directly without using SagaEngine.verify() or src/money.js calculation helpers.
@@ -35,13 +35,9 @@ function oracleTryParseNonNeg(raw, allowZero = true) {
   }
 }
 
-async function verifySagaPersistedInvariants(pool, sagaId) {
+function _evaluateSagaInvariants(sRow, opsRows, provPayRows, provRefRows, eventRows) {
+  const sagaId = sRow.saga_id;
   const violations = [];
-  const sagaRes = await pool.query('SELECT * FROM sagas WHERE saga_id = $1', [sagaId]);
-  if (sagaRes.rows.length === 0) {
-    return { ok: false, sagaId, violations: ['SAGA_MISSING'] };
-  }
-  const sRow = sagaRes.rows[0];
   let snap;
   try {
     snap = typeof sRow.snapshot === 'string' ? JSON.parse(sRow.snapshot) : sRow.snapshot;
@@ -49,14 +45,6 @@ async function verifySagaPersistedInvariants(pool, sagaId) {
   } catch {
     return { ok: false, sagaId, violations: ['CORRUPT_SNAPSHOT_JSON'] };
   }
-
-  const opsRes = await pool.query('SELECT * FROM payment_operations WHERE saga_id = $1 ORDER BY created_at ASC', [sagaId]);
-  const provPayRes = await pool.query('SELECT * FROM provider_sim.payments WHERE idempotency_key = $1', [sRow.idempotency_key]);
-  const refundKey = `${sRow.idempotency_key}:refund`;
-  const provRefRes = await pool.query('SELECT * FROM provider_sim.refunds WHERE idempotency_key = $1', [refundKey]);
-  const eventsRes = snap.paymentId
-    ? await pool.query('SELECT event_id, payload_hash, signature, applied_at FROM events WHERE provider_payment_id = $1', [snap.paymentId])
-    : { rows: [] };
 
   const rowAmt = oracleTryParseNonNeg(sRow.amount_minor, false);
   const snapAmt = oracleTryParseNonNeg(snap.amount, false);
@@ -115,18 +103,18 @@ async function verifySagaPersistedInvariants(pool, sagaId) {
     }
   }
 
-  if (provPayRes.rows.length > 1) violations.push(`MULTIPLE_PROVIDER_CHARGES:${provPayRes.rows.length}`);
-  if (provRefRes.rows.length > 1) violations.push(`MULTIPLE_PROVIDER_REFUNDS:${provRefRes.rows.length}`);
+  if (provPayRows.length > 1) violations.push(`MULTIPLE_PROVIDER_CHARGES:${provPayRows.length}`);
+  if (provRefRows.length > 1) violations.push(`MULTIPLE_PROVIDER_REFUNDS:${provRefRows.length}`);
   if (debits.length > 1) violations.push(`MULTIPLE_LEDGER_DEBITS:${debits.length}`);
   if (refunds.length > 1) violations.push(`MULTIPLE_LEDGER_REFUNDS:${refunds.length}`);
 
-  for (const pp of provPayRes.rows) {
+  for (const pp of provPayRows) {
     const ppAmt = oracleTryParseNonNeg(pp.amount, false);
     if (!ppAmt.ok || (rowAmt.ok && ppAmt.value !== expectedScaled)) {
       violations.push(`PROVIDER_PAYMENT_AMOUNT_MISMATCH:${pp.amount}!=${sRow.amount_minor}`);
     }
   }
-  for (const pr of provRefRes.rows) {
+  for (const pr of provRefRows) {
     const prAmt = oracleTryParseNonNeg(pr.amount, false);
     if (!prAmt.ok || (rowAmt.ok && prAmt.value !== expectedScaled)) {
       violations.push(`PROVIDER_REFUND_AMOUNT_MISMATCH:${pr.amount}!=${sRow.amount_minor}`);
@@ -136,7 +124,7 @@ async function verifySagaPersistedInvariants(pool, sagaId) {
   const terminalStates = new Set(['SUCCEEDED', 'REFUNDED', 'FAILED']);
   let hasRecoverableOp = false;
   let hasManualReviewOp = false;
-  for (const op of opsRes.rows) {
+  for (const op of opsRows) {
     const opAmt = oracleTryParseNonNeg(op.amount_decimal, false);
     if (!opAmt.ok || (rowAmt.ok && opAmt.value !== expectedScaled)) {
       violations.push(`OPERATION_AMOUNT_MISMATCH:${op.operation_id}:${op.amount_decimal}`);
@@ -166,11 +154,11 @@ async function verifySagaPersistedInvariants(pool, sagaId) {
     }
   }
 
-  const uniqueEventIds = new Set(eventsRes.rows.map(r => r.event_id));
-  if (uniqueEventIds.size !== eventsRes.rows.length) violations.push('DUPLICATE_EVENT_ROWS');
+  const uniqueEventIds = new Set(eventRows.map(r => r.event_id));
+  if (uniqueEventIds.size !== eventRows.length) violations.push('DUPLICATE_EVENT_ROWS');
 
-  const provPay = provPayRes.rows[0] || null;
-  const provRefSuccess = provRefRes.rows.some(r => r.status === 'REFUNDED');
+  const provPay = provPayRows[0] || null;
+  const provRefSuccess = provRefRows.some(r => r.status === 'REFUNDED');
 
   if (sRow.state === 'SUCCEEDED') {
     if (debits.length !== 1) violations.push('SUCCEEDED_WITHOUT_SINGLE_DEBIT');
@@ -194,7 +182,6 @@ async function verifySagaPersistedInvariants(pool, sagaId) {
       violations.push('FAILED_WITH_SETTLED_PROVIDER_CHARGE');
     }
   } else {
-    // Non-terminal states: distinguish legitimate temporary reconciliation lag from corruption.
     if (sRow.state === 'COMPENSATING') {
       if (debits.length !== 1) violations.push('COMPENSATING_WITHOUT_DEBIT');
       if (refunds.length !== 0) violations.push('COMPENSATING_ALREADY_HAS_REFUND_ENTRY');
@@ -217,27 +204,88 @@ async function verifySagaPersistedInvariants(pool, sagaId) {
     state: sRow.state,
     version: Number(sRow.version),
     inFlightPending: !terminalStates.has(sRow.state) && (hasRecoverableOp || hasManualReviewOp),
-    providerChargeCount: provPayRes.rows.length,
-    providerRefundCount: provRefRes.rows.length,
+    providerChargeCount: provPayRows.length,
+    providerRefundCount: provRefRows.length,
     ledgerDebitCount: debits.length,
     ledgerRefundCount: refunds.length,
-    operationCount: opsRes.rows.length,
-    eventCount: eventsRes.rows.length,
+    operationCount: opsRows.length,
+    eventCount: eventRows.length,
     violations
   };
 }
 
+async function verifySagaPersistedInvariants(pool, sagaId) {
+  const sagaRes = await pool.query('SELECT * FROM sagas WHERE saga_id = $1', [sagaId]);
+  if (sagaRes.rows.length === 0) {
+    return { ok: false, sagaId, violations: ['SAGA_MISSING'] };
+  }
+  const sRow = sagaRes.rows[0];
+  let snap;
+  try {
+    snap = typeof sRow.snapshot === 'string' ? JSON.parse(sRow.snapshot) : sRow.snapshot;
+  } catch {
+    return { ok: false, sagaId, violations: ['CORRUPT_SNAPSHOT_JSON'] };
+  }
+
+  const opsRes = await pool.query('SELECT * FROM payment_operations WHERE saga_id = $1 ORDER BY created_at ASC', [sagaId]);
+  const provPayRes = await pool.query('SELECT * FROM provider_sim.payments WHERE idempotency_key = $1', [sRow.idempotency_key]);
+  const refundKey = `${sRow.idempotency_key}:refund`;
+  const provRefRes = await pool.query('SELECT * FROM provider_sim.refunds WHERE idempotency_key = $1', [refundKey]);
+  const eventsRes = snap?.paymentId
+    ? await pool.query('SELECT event_id, payload_hash, signature, applied_at FROM events WHERE provider_payment_id = $1', [snap.paymentId])
+    : { rows: [] };
+
+  return _evaluateSagaInvariants(sRow, opsRes.rows, provPayRes.rows, provRefRes.rows, eventsRes.rows);
+}
+
 async function verifyGlobalDatabaseInvariants(pool) {
-  const sagasRes = await pool.query('SELECT saga_id FROM sagas ORDER BY created_at ASC');
-  const perSaga = [];
+  const sagasRes = await pool.query('SELECT * FROM sagas ORDER BY created_at ASC');
+  const opsAll = await pool.query('SELECT * FROM payment_operations ORDER BY created_at ASC');
+  const provPaysAll = await pool.query('SELECT * FROM provider_sim.payments');
+  const provRefsAll = await pool.query('SELECT * FROM provider_sim.refunds');
+  const eventsAll = await pool.query('SELECT event_id, provider_payment_id, payload_hash, signature, applied_at FROM events');
+
+  const opsBySaga = new Map();
+  for (const r of opsAll.rows) {
+    let arr = opsBySaga.get(r.saga_id);
+    if (!arr) { arr = []; opsBySaga.set(r.saga_id, arr); }
+    arr.push(r);
+  }
+  const payByKey = new Map();
+  for (const r of provPaysAll.rows) {
+    let arr = payByKey.get(r.idempotency_key);
+    if (!arr) { arr = []; payByKey.set(r.idempotency_key, arr); }
+    arr.push(r);
+  }
+  const refByKey = new Map();
+  for (const r of provRefsAll.rows) {
+    let arr = refByKey.get(r.idempotency_key);
+    if (!arr) { arr = []; refByKey.set(r.idempotency_key, arr); }
+    arr.push(r);
+  }
+  const evtByPid = new Map();
+  for (const r of eventsAll.rows) {
+    if (!r.provider_payment_id) continue;
+    let arr = evtByPid.get(r.provider_payment_id);
+    if (!arr) { arr = []; evtByPid.set(r.provider_payment_id, arr); }
+    arr.push(r);
+  }
+
   const failures = [];
   let inFlightLagCount = 0;
-  for (const row of sagasRes.rows) {
-    const check = await verifySagaPersistedInvariants(pool, row.saga_id);
-    perSaga.push(check);
+  for (const sRow of sagasRes.rows) {
+    const pid = sRow.provider_payment_id || null;
+    const check = _evaluateSagaInvariants(
+      sRow,
+      opsBySaga.get(sRow.saga_id) || [],
+      payByKey.get(sRow.idempotency_key) || [],
+      refByKey.get(`${sRow.idempotency_key}:refund`) || [],
+      pid ? (evtByPid.get(pid) || []) : []
+    );
     if (check.inFlightPending) inFlightLagCount++;
-    if (!check.ok) failures.push(check);
+    if (!check.ok && failures.length < 50) failures.push(check);
   }
+
   const dupPayKeys = await pool.query('SELECT idempotency_key, COUNT(*) AS n FROM provider_sim.payments GROUP BY idempotency_key HAVING COUNT(*) > 1');
   const dupRefKeys = await pool.query('SELECT idempotency_key, COUNT(*) AS n FROM provider_sim.refunds GROUP BY idempotency_key HAVING COUNT(*) > 1');
   const dupSagaKeys = await pool.query('SELECT idempotency_key, COUNT(*) AS n FROM sagas GROUP BY idempotency_key HAVING COUNT(*) > 1');
