@@ -1,0 +1,79 @@
+{
+  "generatedAt": "2026-12-11T05:56:51.112Z",
+  "experiments": [
+    {
+      "id": "C1_SINGLE_REPLICA_SIGKILL",
+      "failureType": "Actual container termination (SIGKILL replica-a)",
+      "injectedAt": "2026-12-11T05:56:34.018Z",
+      "detectionMs": 6626,
+      "serviceAvailabilityRecoveryMs": 2604,
+      "financialConvergenceMs": 19,
+      "financialConvergenceSinceKillMs": 3346,
+      "totalOutageWallMs": 6932,
+      "interruptedRequests": 8,
+      "servedBySurvivorDuringOutage": 4,
+      "recoveredOperations": 6,
+      "unresolvedAfterRecovery": 0,
+      "manualReviewRequired": 0,
+      "duplicateFinancialEffects": 0
+    },
+    {
+      "id": "C2_BOTH_REPLICAS_SIGKILL",
+      "failureType": "Actual cluster compute outage (SIGKILL replica-a & replica-b)",
+      "injectedAt": "2026-12-11T05:56:41.219Z",
+      "outageDetected": true,
+      "serviceAvailabilityRecoveryMs": 383,
+      "financialConvergenceMs": 4,
+      "recoveredOperations": 6,
+      "unresolvedAfterRecovery": 0,
+      "manualReviewRequired": 0,
+      "duplicateFinancialEffects": 0,
+      "totalRecoveryWallMs": 1561
+    },
+    {
+      "id": "C3_POSTGRES_RESTART",
+      "failureType": "Actual database infrastructure restart (docker compose restart postgres)",
+      "injectedAt": "2026-12-11T05:56:46.503Z",
+      "saw503DuringPgOutage": true,
+      "replicaRestartCountsDuringPgOutage": {
+        "replicaA": 0,
+        "replicaB": 0
+      },
+      "serviceAvailabilityRecoveryMs": 194,
+      "financialConvergenceMs": 18,
+      "recoveredOperations": 4,
+      "unresolvedAfterRecovery": 0,
+      "manualReviewRequired": 0,
+      "duplicateFinancialEffects": 0,
+      "totalExperimentMs": 3638
+    },
+    {
+      "id": "C4_WEBHOOK_STORM_OUT_OF_ORDER",
+      "failureType": "16-way concurrent duplicate webhook + delayed out-of-order FAILED regression attempt",
+      "injectedAt": "2026-12-11T05:56:50.321Z",
+      "webhookApplies": 1,
+      "lateFailureApplied": false,
+      "finalState": "SUCCEEDED",
+      "duplicateFinancialEffects": 0
+    },
+    {
+      "id": "C5_SATURATION_CONCURRENT_RECOVERY",
+      "failureType": "40 concurrent burst attempts over 10 contention keys + mixed crash_after_success recovery",
+      "injectedAt": "2026-12-11T05:56:50.444Z",
+      "http200": 20,
+      "expected409": 20,
+      "unexpectedErrors": 0,
+      "financialConvergenceMs": 435,
+      "totalMs": 643,
+      "duplicateFinancialEffects": 0
+    }
+  ],
+  "postChaosOracle": {
+    "ok": true,
+    "totalSagas": 31,
+    "failureCount": 0,
+    "orphanProviderPayments": 0,
+    "backlogLeft": 0,
+    "manualReviewCount": 0
+  }
+}

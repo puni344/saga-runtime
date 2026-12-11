@@ -19,7 +19,8 @@ class PaymentRailSimulator {
     return { orderId: this._orderId(), amount, status: 'CREATED', createdAt: new Date().toISOString() };
   }
 
-  submitPayment(orderId, amount, idempotencyKey) {
+  submitPayment(orderId, amount, idempotencyKey, opts = {}) {
+    const failMode = opts.failMode ?? this._failMode;
     const existing = this._findPayment(idempotencyKey);
     if (existing) {
       if (existing.amount !== amount) {
@@ -29,7 +30,7 @@ class PaymentRailSimulator {
     }
     const pid = this._paymentId();
     let status;
-    switch (this._failMode) {
+    switch (failMode) {
       case 'crash_after_success': status = 'SUCCEEDED'; break;
       case 'timeout_after_submit': status = 'SUCCEEDED'; break;
       case 'external_failure': status = 'FAILED'; break;
@@ -39,7 +40,7 @@ class PaymentRailSimulator {
     }
     const attempt = paymentAttemptId();
     this._payments[pid] = { paymentId: pid, providerPaymentId: pid, paymentAttemptId: attempt, orderId, amount, status, idempotencyKey, createdAt: new Date().toISOString() };
-    if (['crash_after_success', 'timeout_after_submit'].includes(this._failMode)) {
+    if (['crash_after_success', 'timeout_after_submit'].includes(failMode)) {
       return { status: 'UNKNOWN', providerPaymentId: pid, paymentId: pid, amount, paymentAttemptId: attempt };
     }
     return { status, providerPaymentId: pid, paymentId: pid, amount, paymentAttemptId: attempt };

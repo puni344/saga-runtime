@@ -1,3 +1,5 @@
+const { addMoney, subMoney, moneyEquals } = require('./money');
+
 const VALID_STATES = new Set([
   'CREATED', 'AUTHORIZED', 'PROCESSING', 'EXTERNAL_UNKNOWN',
   'RECONCILING', 'SUCCEEDED', 'COMPENSATING', 'REFUNDED', 'FAILED'
@@ -19,8 +21,8 @@ function verify(saga, retryAttempted) {
   const checks = {};
   const debitEntries = saga.ledger.entries.filter(e => e.kind === 'DEBIT');
   const refundEntries = saga.ledger.entries.filter(e => e.kind === 'REFUND');
-  const debitTotal = debitEntries.reduce((s, e) => s + e.amount, 0);
-  const refundTotal = refundEntries.reduce((s, e) => s + e.amount, 0);
+  const debitTotal = debitEntries.reduce((s, e) => addMoney(s, e.amount), 0);
+  const refundTotal = refundEntries.reduce((s, e) => addMoney(s, e.amount), 0);
   const isSafeUnresolved = saga.state === 'EXTERNAL_UNKNOWN' && (retryAttempted || saga.external.status === 'UNKNOWN');
   // A saga correctly paused at CREATED behind a PENDING human review gate is a lawful
   // resting state, not a failure. Pause is verified from state, never assumed: it
@@ -39,7 +41,7 @@ function verify(saga, retryAttempted) {
     saga.ledger.debit === 0 &&
     saga.ledger.credit === 0;
   checks.noDuplicateDebit = debitEntries.length <= 1;
-  checks.moneyConserved = saga.external.status === 'UNKNOWN' || debitTotal - refundTotal === (saga.external.status === 'SUCCEEDED' ? saga.amount : 0);
+  checks.moneyConserved = saga.external.status === 'UNKNOWN' || moneyEquals(subMoney(debitTotal, refundTotal), saga.external.status === 'SUCCEEDED' ? saga.amount : 0) || (subMoney(debitTotal, refundTotal) === 0 && saga.external.status !== 'SUCCEEDED');
   checks.validTerminalState = isSafeUnresolved || TERMINAL_STATES.has(saga.state);
   checks.validPausedState = isReviewPaused;
   checks.stateConsistent = VALID_STATES.has(saga.state);
@@ -53,10 +55,10 @@ function verify(saga, retryAttempted) {
       return debitEntries.length === 1 && saga.external.status === 'SUCCEEDED';
     }
     if (saga.state === 'REFUNDED') {
-      return debitEntries.length === 1 && refundEntries.length === 1 && debitTotal === refundTotal;
+      return debitEntries.length === 1 && refundEntries.length === 1 && moneyEquals(debitTotal, refundTotal);
     }
     if (saga.state === 'FAILED') {
-      return debitTotal - refundTotal === 0;
+      return subMoney(debitTotal, refundTotal) === 0;
     }
     return true;
   })();

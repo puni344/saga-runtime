@@ -1,0 +1,432 @@
+{
+  "generatedAt": "2026-12-11T05:07:17.981Z",
+  "durationSeconds": 600,
+  "concurrencyVUs": 12,
+  "stats": {
+    "totalCycles": 68806,
+    "okPayments": 68806,
+    "okRefunds": 7865,
+    "okWebhooks": 13757,
+    "expected409": 0,
+    "unexpectedErrors": 0
+  },
+  "unhandledRejections": 0,
+  "samples": [
+    {
+      "label": "baseline",
+      "ts": "2026-12-11T04:57:06.860Z",
+      "sampleRequests": 0,
+      "p50Ms": 0,
+      "p95Ms": 0,
+      "p99Ms": 0,
+      "maxMs": 0,
+      "totalPgConns": 3,
+      "activePgConns": 1,
+      "deadlocksCumulative": 0,
+      "openOps": 0,
+      "stuckLeases": 0,
+      "manualReviewOps": 0,
+      "sagasCount": 0,
+      "tableBytes": {
+        "sagas": 40960,
+        "paymentOperations": 40960,
+        "providerPayments": 40960
+      },
+      "replicaSampleMetrics": {
+        "replicaId": "replica-a",
+        "dbErrors": 0,
+        "versionConflicts": 0,
+        "staleLeaseRejections": 0
+      },
+      "dockerContainers": [
+        "saga-runtime-nginx-1\t0.00%\t4.488MiB / 64MiB",
+        "saga-runtime-replica-b-1\t2.19%\t18.24MiB / 256MiB",
+        "saga-runtime-replica-a-1\t1.50%\t17.25MiB / 256MiB",
+        "saga-runtime-postgres-1\t2.60%\t36.64MiB / 512MiB",
+        "saga-pg-test\t0.00%\t91.92MiB / 3.827GiB"
+      ]
+    },
+    {
+      "label": "t=60s",
+      "ts": "2026-12-11T04:58:09.088Z",
+      "sampleRequests": 6836,
+      "p50Ms": 58,
+      "p95Ms": 101,
+      "p99Ms": 134,
+      "maxMs": 192,
+      "totalPgConns": 29,
+      "activePgConns": 6,
+      "deadlocksCumulative": 0,
+      "openOps": 5,
+      "stuckLeases": 0,
+      "manualReviewOps": 0,
+      "sagasCount": 6836,
+      "tableBytes": {
+        "sagas": 19324928,
+        "paymentOperations": 4038656,
+        "providerPayments": 3014656
+      },
+      "replicaSampleMetrics": {
+        "replicaId": "replica-b",
+        "dbErrors": 0,
+        "versionConflicts": 0,
+        "staleLeaseRejections": 0
+      },
+      "dockerContainers": [
+        "saga-runtime-nginx-1\t0.00%\t6.82MiB / 64MiB",
+        "saga-runtime-replica-b-1\t0.65%\t29.54MiB / 256MiB",
+        "saga-runtime-replica-a-1\t0.77%\t30.51MiB / 256MiB",
+        "saga-runtime-postgres-1\t9.40%\t129MiB / 512MiB",
+        "saga-pg-test\t0.00%\t91.68MiB / 3.827GiB"
+      ]
+    },
+    {
+      "label": "t=122s",
+      "ts": "2026-12-11T04:59:11.324Z",
+      "sampleRequests": 7335,
+      "p50Ms": 51,
+      "p95Ms": 88,
+      "p99Ms": 108,
+      "maxMs": 187,
+      "totalPgConns": 27,
+      "activePgConns": 2,
+      "deadlocksCumulative": 0,
+      "openOps": 2,
+      "stuckLeases": 0,
+      "manualReviewOps": 0,
+      "sagasCount": 14179,
+      "tableBytes": {
+        "sagas": 34652160,
+        "paymentOperations": 8142848,
+        "providerPayments": 6209536
+      },
+      "replicaSampleMetrics": {
+        "replicaId": "replica-b",
+        "dbErrors": 0,
+        "versionConflicts": 0,
+        "staleLeaseRejections": 0
+      },
+      "dockerContainers": [
+        "saga-runtime-nginx-1\t0.00%\t6.535MiB / 64MiB",
+        "saga-runtime-replica-b-1\t0.68%\t38.32MiB / 256MiB",
+        "saga-runtime-replica-a-1\t0.91%\t37.91MiB / 256MiB",
+        "saga-runtime-postgres-1\t3.47%\t152.8MiB / 512MiB",
+        "saga-pg-test\t0.89%\t92.11MiB / 3.827GiB"
+      ]
+    },
+    {
+      "label": "t=184s",
+      "ts": "2026-12-11T05:00:12.701Z",
+      "sampleRequests": 7257,
+      "p50Ms": 53,
+      "p95Ms": 90,
+      "p99Ms": 108,
+      "maxMs": 2253,
+      "totalPgConns": 27,
+      "activePgConns": 5,
+      "deadlocksCumulative": 0,
+      "openOps": 4,
+      "stuckLeases": 0,
+      "manualReviewOps": 0,
+      "sagasCount": 21427,
+      "tableBytes": {
+        "sagas": 49348608,
+        "paymentOperations": 11902976,
+        "providerPayments": 9601024
+      },
+      "replicaSampleMetrics": {
+        "replicaId": "replica-b",
+        "dbErrors": 0,
+        "versionConflicts": 0,
+        "staleLeaseRejections": 0
+      },
+      "dockerContainers": [
+        "saga-runtime-nginx-1\t0.00%\t6.512MiB / 64MiB",
+        "saga-runtime-replica-b-1\t14.85%\t41.29MiB / 256MiB",
+        "saga-runtime-replica-a-1\t0.92%\t40.22MiB / 256MiB",
+        "saga-runtime-postgres-1\t9.07%\t180.2MiB / 512MiB",
+        "saga-pg-test\t0.00%\t91.91MiB / 3.827GiB"
+      ]
+    },
+    {
+      "label": "t=246s",
+      "ts": "2026-12-11T05:01:14.786Z",
+      "sampleRequests": 7198,
+      "p50Ms": 53,
+      "p95Ms": 93,
+      "p99Ms": 112,
+      "maxMs": 231,
+      "totalPgConns": 28,
+      "activePgConns": 5,
+      "deadlocksCumulative": 0,
+      "openOps": 6,
+      "stuckLeases": 0,
+      "manualReviewOps": 0,
+      "sagasCount": 28623,
+      "tableBytes": {
+        "sagas": 63209472,
+        "paymentOperations": 15974400,
+        "providerPayments": 12509184
+      },
+      "replicaSampleMetrics": {
+        "replicaId": "replica-a",
+        "dbErrors": 0,
+        "versionConflicts": 0,
+        "staleLeaseRejections": 0
+      },
+      "dockerContainers": [
+        "saga-runtime-nginx-1\t0.00%\t6.758MiB / 64MiB",
+        "saga-runtime-replica-b-1\t0.89%\t43.94MiB / 256MiB",
+        "saga-runtime-replica-a-1\t0.80%\t44.46MiB / 256MiB",
+        "saga-runtime-postgres-1\t3.30%\t206.6MiB / 512MiB",
+        "saga-pg-test\t0.00%\t91.68MiB / 3.827GiB"
+      ]
+    },
+    {
+      "label": "t=308s",
+      "ts": "2026-12-11T05:02:17.134Z",
+      "sampleRequests": 7259,
+      "p50Ms": 52,
+      "p95Ms": 91,
+      "p99Ms": 113,
+      "maxMs": 168,
+      "totalPgConns": 28,
+      "activePgConns": 3,
+      "deadlocksCumulative": 0,
+      "openOps": 3,
+      "stuckLeases": 0,
+      "manualReviewOps": 0,
+      "sagasCount": 35885,
+      "tableBytes": {
+        "sagas": 77627392,
+        "paymentOperations": 19890176,
+        "providerPayments": 16277504
+      },
+      "replicaSampleMetrics": {
+        "replicaId": "replica-b",
+        "dbErrors": 0,
+        "versionConflicts": 0,
+        "staleLeaseRejections": 0
+      },
+      "dockerContainers": [
+        "saga-runtime-nginx-1\t0.00%\t6.73MiB / 64MiB",
+        "saga-runtime-replica-b-1\t0.85%\t45.1MiB / 256MiB",
+        "saga-runtime-replica-a-1\t0.83%\t45.7MiB / 256MiB",
+        "saga-runtime-postgres-1\t9.10%\t231.6MiB / 512MiB",
+        "saga-pg-test\t0.00%\t91.68MiB / 3.827GiB"
+      ]
+    },
+    {
+      "label": "t=370s",
+      "ts": "2026-12-11T05:03:19.500Z",
+      "sampleRequests": 7317,
+      "p50Ms": 51,
+      "p95Ms": 92,
+      "p99Ms": 115,
+      "maxMs": 169,
+      "totalPgConns": 27,
+      "activePgConns": 8,
+      "deadlocksCumulative": 0,
+      "openOps": 4,
+      "stuckLeases": 0,
+      "manualReviewOps": 0,
+      "sagasCount": 43199,
+      "tableBytes": {
+        "sagas": 92045312,
+        "paymentOperations": 23748608,
+        "providerPayments": 19103744
+      },
+      "replicaSampleMetrics": {
+        "replicaId": "replica-b",
+        "dbErrors": 0,
+        "versionConflicts": 0,
+        "staleLeaseRejections": 0
+      },
+      "dockerContainers": [
+        "saga-runtime-nginx-1\t0.00%\t6.891MiB / 64MiB",
+        "saga-runtime-replica-b-1\t1.03%\t49.1MiB / 256MiB",
+        "saga-runtime-replica-a-1\t16.37%\t47.91MiB / 256MiB",
+        "saga-runtime-postgres-1\t9.75%\t233.3MiB / 512MiB",
+        "saga-pg-test\t0.00%\t91.68MiB / 3.827GiB"
+      ]
+    },
+    {
+      "label": "t=433s",
+      "ts": "2026-12-11T05:04:21.829Z",
+      "sampleRequests": 7303,
+      "p50Ms": 51,
+      "p95Ms": 91,
+      "p99Ms": 116,
+      "maxMs": 196,
+      "totalPgConns": 31,
+      "activePgConns": 2,
+      "deadlocksCumulative": 0,
+      "openOps": 6,
+      "stuckLeases": 0,
+      "manualReviewOps": 0,
+      "sagasCount": 50502,
+      "tableBytes": {
+        "sagas": 106020864,
+        "paymentOperations": 27721728,
+        "providerPayments": 22077440
+      },
+      "replicaSampleMetrics": {
+        "replicaId": "replica-a",
+        "dbErrors": 0,
+        "versionConflicts": 0,
+        "staleLeaseRejections": 0
+      },
+      "dockerContainers": [
+        "saga-runtime-nginx-1\t0.00%\t6.805MiB / 64MiB",
+        "saga-runtime-replica-b-1\t14.56%\t50.64MiB / 256MiB",
+        "saga-runtime-replica-a-1\t0.88%\t50.39MiB / 256MiB",
+        "saga-runtime-postgres-1\t9.71%\t257MiB / 512MiB",
+        "saga-pg-test\t0.01%\t91.68MiB / 3.827GiB"
+      ]
+    },
+    {
+      "label": "t=495s",
+      "ts": "2026-12-11T05:05:23.982Z",
+      "sampleRequests": 7240,
+      "p50Ms": 52,
+      "p95Ms": 91,
+      "p99Ms": 113,
+      "maxMs": 175,
+      "totalPgConns": 28,
+      "activePgConns": 5,
+      "deadlocksCumulative": 0,
+      "openOps": 4,
+      "stuckLeases": 0,
+      "manualReviewOps": 0,
+      "sagasCount": 57740,
+      "tableBytes": {
+        "sagas": 120324096,
+        "paymentOperations": 32202752,
+        "providerPayments": 25231360
+      },
+      "replicaSampleMetrics": {
+        "replicaId": "replica-b",
+        "dbErrors": 0,
+        "versionConflicts": 0,
+        "staleLeaseRejections": 0
+      },
+      "dockerContainers": [
+        "saga-runtime-nginx-1\t0.00%\t6.891MiB / 64MiB",
+        "saga-runtime-replica-b-1\t0.82%\t53.32MiB / 256MiB",
+        "saga-runtime-replica-a-1\t1.09%\t53.36MiB / 256MiB",
+        "saga-runtime-postgres-1\t3.80%\t266.6MiB / 512MiB",
+        "saga-pg-test\t0.00%\t91.68MiB / 3.827GiB"
+      ]
+    },
+    {
+      "label": "t=557s",
+      "ts": "2026-12-11T05:06:26.302Z",
+      "sampleRequests": 6836,
+      "p50Ms": 58,
+      "p95Ms": 108,
+      "p99Ms": 143,
+      "maxMs": 236,
+      "totalPgConns": 28,
+      "activePgConns": 3,
+      "deadlocksCumulative": 0,
+      "openOps": 6,
+      "stuckLeases": 0,
+      "manualReviewOps": 0,
+      "sagasCount": 64578,
+      "tableBytes": {
+        "sagas": 142254080,
+        "paymentOperations": 35561472,
+        "providerPayments": 29032448
+      },
+      "replicaSampleMetrics": {
+        "replicaId": "replica-a",
+        "dbErrors": 0,
+        "versionConflicts": 0,
+        "staleLeaseRejections": 0
+      },
+      "dockerContainers": [
+        "saga-runtime-nginx-1\t0.00%\t6.555MiB / 64MiB",
+        "saga-runtime-replica-b-1\t1.34%\t55.65MiB / 256MiB",
+        "saga-runtime-replica-a-1\t13.56%\t54.64MiB / 256MiB",
+        "saga-runtime-postgres-1\t8.49%\t296.4MiB / 512MiB",
+        "saga-pg-test\t1.04%\t92.01MiB / 3.827GiB"
+      ]
+    },
+    {
+      "label": "t=600s",
+      "ts": "2026-12-11T05:07:09.183Z",
+      "sampleRequests": 4225,
+      "p50Ms": 66,
+      "p95Ms": 123,
+      "p99Ms": 164,
+      "maxMs": 282,
+      "totalPgConns": 29,
+      "activePgConns": 3,
+      "deadlocksCumulative": 0,
+      "openOps": 4,
+      "stuckLeases": 0,
+      "manualReviewOps": 0,
+      "sagasCount": 68806,
+      "tableBytes": {
+        "sagas": 144531456,
+        "paymentOperations": 38150144,
+        "providerPayments": 30982144
+      },
+      "replicaSampleMetrics": {
+        "replicaId": "replica-b",
+        "dbErrors": 0,
+        "versionConflicts": 0,
+        "staleLeaseRejections": 0
+      },
+      "dockerContainers": [
+        "saga-runtime-nginx-1\t0.00%\t6.473MiB / 64MiB",
+        "saga-runtime-replica-b-1\t1.49%\t57.59MiB / 256MiB",
+        "saga-runtime-replica-a-1\t0.91%\t56.09MiB / 256MiB",
+        "saga-runtime-postgres-1\t8.87%\t339.6MiB / 512MiB",
+        "saga-pg-test\t0.00%\t91.68MiB / 3.827GiB"
+      ]
+    },
+    {
+      "label": "final_drained",
+      "ts": "2026-12-11T05:07:11.135Z",
+      "sampleRequests": 0,
+      "p50Ms": 0,
+      "p95Ms": 0,
+      "p99Ms": 0,
+      "maxMs": 0,
+      "totalPgConns": 28,
+      "activePgConns": 1,
+      "deadlocksCumulative": 0,
+      "openOps": 0,
+      "stuckLeases": 0,
+      "manualReviewOps": 0,
+      "sagasCount": 68806,
+      "tableBytes": {
+        "sagas": 144531456,
+        "paymentOperations": 38150144,
+        "providerPayments": 30982144
+      },
+      "replicaSampleMetrics": {
+        "replicaId": "replica-a",
+        "dbErrors": 0,
+        "versionConflicts": 0,
+        "staleLeaseRejections": 0
+      },
+      "dockerContainers": [
+        "saga-runtime-nginx-1\t0.00%\t6.223MiB / 64MiB",
+        "saga-runtime-replica-b-1\t1.19%\t57.55MiB / 256MiB",
+        "saga-runtime-replica-a-1\t1.11%\t56.01MiB / 256MiB",
+        "saga-runtime-postgres-1\t13.08%\t337.7MiB / 512MiB",
+        "saga-pg-test\t0.44%\t92.01MiB / 3.827GiB"
+      ]
+    }
+  ],
+  "finalGlobalOracle": {
+    "ok": true,
+    "totalSagas": 68806,
+    "failureCount": 0,
+    "orphanProviderPayments": 0,
+    "duplicateSagaKeys": 0,
+    "duplicateProviderChargeKeys": 0
+  }
+}

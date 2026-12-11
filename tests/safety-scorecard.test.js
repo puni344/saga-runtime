@@ -29,8 +29,8 @@ test('scorecard: frozen eval row is the documented frozen final-45 result', () =
   assert.equal(e.highRiskRecall, 0.75);
 });
 
-test('scorecard: gated money flow run proves REVIEW blocks money and exact one-shot after approval', () => {
-  const r = gatedFlowRun(1500);
+test('scorecard: gated money flow run proves REVIEW blocks money and exact one-shot after approval', async () => {
+  const r = await gatedFlowRun(1500);
   assert.equal(r.holdsReviewBlocksMoney, true, 'review must freeze money');
   assert.equal(r.holdsExactOneShot, true, 'approve must unlock exactly one debit with invariants held');
   assert.equal(r.sequence.attemptedWhileGated.debit, 0);
@@ -39,8 +39,8 @@ test('scorecard: gated money flow run proves REVIEW blocks money and exact one-s
   assert.equal(r.sequence.afterAttempt.debit, 1500);
 });
 
-test('scorecard: buildScorecard produces the consolidated labeled sections', () => {
-  const sc = buildScorecard();
+test('scorecard: buildScorecard produces the consolidated labeled sections', async () => {
+  const sc = await buildScorecard();
   assert.ok(sc.generatedAt, 'has generated timestamp');
   const s = sc.sections;
   assert.ok(s['AI/policy boundary'].provenance);
