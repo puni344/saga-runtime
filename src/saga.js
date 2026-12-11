@@ -44,6 +44,7 @@ class SagaEngine {
       this.faultPoint = d.faultPoint || null;
       this.riskFlag = d.riskFlag || null;
       this.review = d.review || null;
+      this.clientId = d.clientId || opts.clientId || null;
       this.state = d.state;
       this.idempotencyKey = d.idempotencyKey;
       this.paymentId = d.paymentId;
@@ -71,6 +72,7 @@ class SagaEngine {
       this.faultPoint = opts.faultPoint || null;
       this.riskFlag = opts.riskFlag || null;
       this.review = opts.review || null;
+      this.clientId = opts.clientId || null;
       this.state = 'CREATED';
       this.idempotencyKey = opts.idempotencyKey || this.sagaId;
       this.paymentId = null;
@@ -625,6 +627,7 @@ class SagaEngine {
       sagaId: this.sagaId, paymentIntentId: this.paymentIntentId,
       providerPaymentId: this.paymentId, paymentAttempts: this.paymentAttempts,
       amount: this.amount, scenario: this.scenario, faultPoint: this.faultPoint, riskFlag: this.riskFlag, review: this.review,
+      clientId: this.clientId || null,
       state: this.state, idempotencyKey: this.idempotencyKey,
       paymentId: this.paymentId, orderId: this.orderId,
       external: this.external, ledger: this.ledger,

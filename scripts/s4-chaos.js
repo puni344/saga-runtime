@@ -18,6 +18,11 @@ const DOCKER_BIN = fs.existsSync('C:\\Program Files\\Docker\\Docker\\resources\\
 const BASE_URL = process.env.BASE_URL || 'http://127.0.0.1:18080';
 const PG_URL = process.env.COMPOSE_DATABASE_URL || 'postgres://saga:saga_local_dev@127.0.0.1:15433/saga_runtime';
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || 'local-compose-webhook-secret';
+const API_KEY = process.env.CHAOS_API_KEY || 'local-compose-operator-key';
+
+function authHeaders(extra = {}) {
+  return { 'Authorization': `Bearer ${API_KEY}`, ...extra };
+}
 
 function dk(args) {
   return execFileSync(DOCKER_BIN, args, { cwd: ROOT, encoding: 'utf8', stdio: 'pipe' });
@@ -44,9 +49,12 @@ async function waitReady(url, maxWaitMs = 30000) {
 
 async function postJson(url, bodyObj, extraHeaders = {}) {
   const raw = typeof bodyObj === 'string' ? bodyObj : JSON.stringify(bodyObj);
+  const headers = url.includes('/webhooks/')
+    ? { 'Content-Type': 'application/json', ...extraHeaders }
+    : authHeaders({ 'Content-Type': 'application/json', ...extraHeaders });
   const r = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...extraHeaders },
+    headers,
     body: raw
   });
   const text = await r.text();
@@ -95,11 +103,12 @@ async function main() {
       const pendingIds = await seedPendingCrashAfterSuccess(pool, 6, 'chaos-c1');
       let interrupted = 0;
       let servedAfterKill = 0;
+      const killStartMs = Date.now();
       dk(['compose', 'kill', '-s', 'KILL', 'replica-a']);
       const detectMs = Date.now();
       const trafficResults = await Promise.allSettled(Array.from({ length: 12 }, async (_, i) => {
         const res = await fetch(`${BASE_URL}/api/begin`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ idempotencyKey: `c1-traf-${Date.now()}-${i}`, amount: 500 + i, scenario: 'clean' })
         });
         if (res.ok) servedAfterKill++;
@@ -107,8 +116,10 @@ async function main() {
         return res.status;
       }));
       const convMs = await waitConverged(pool, pendingIds, 'SUCCEEDED');
+      const convSinceKillMs = Date.now() - killStartMs;
       dk(['compose', 'start', 'replica-a']);
       const availRecoveryMs = await waitReady(BASE_URL);
+      const totalOutageWallMs = Date.now() - killStartMs;
       experiments.push({
         id: 'C1_SINGLE_REPLICA_SIGKILL',
         failureType: 'Actual container termination (SIGKILL replica-a)',
@@ -116,6 +127,8 @@ async function main() {
         detectionMs: Date.now() - detectMs,
         serviceAvailabilityRecoveryMs: availRecoveryMs,
         financialConvergenceMs: convMs,
+        financialConvergenceSinceKillMs: convSinceKillMs,
+        totalOutageWallMs,
         interruptedRequests: interrupted,
         servedBySurvivorDuringOutage: servedAfterKill,
         recoveredOperations: pendingIds.length,
@@ -240,7 +253,7 @@ async function main() {
         });
         if (i < 10) ids.push(b.body.sagaId);
         const a = await fetch(`${BASE_URL}/api/attempt`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ sagaId: b.body.sagaId })
         });
         return a.status;

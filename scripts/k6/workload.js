@@ -18,6 +18,7 @@ const RUN_TAG = __ENV.RUN_TAG || String(Date.now());
 const VUS = Number(__ENV.VUS || 10);
 const DURATION = __ENV.DURATION || '8s';
 const WEBHOOK_SECRET = __ENV.WEBHOOK_SECRET || 'local-compose-webhook-secret';
+const API_KEY = __ENV.API_KEY || 'local-compose-operator-key';
 const SEED = Number(__ENV.SEED || 20261211);
 
 export const options = {
@@ -35,7 +36,10 @@ function trackReplica(res) {
 }
 
 export default function () {
-  const headers = { 'Content-Type': 'application/json' };
+  const headers = {
+    'Content-Type': 'application/json',
+    'Authorization': `Bearer ${API_KEY}`
+  };
 
   if (WORKLOAD === 'webhook_dup') {
     const slot = (__VU + __ITER) % 6;

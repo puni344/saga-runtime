@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const { Pool } = require('pg');
 const { RAIL_KIND, paymentAttemptId } = require('./payment');
 const { parseMoneyScaled, scaledToPgString, scaledToNumber } = require('./money');
+const { withCheckedOutClient } = require('./persistence/pg-errors');
 
 // Independently durable simulated payment provider backed by provider_sim.*
 // Uses its own connection pool and transaction boundaries outside the caller's
@@ -114,10 +115,9 @@ class PostgresProviderRail {
       await this.onBeforeExternalCommit({ phase: 'submit', orderId, amount: numAmount, idempotencyKey });
     }
 
-    const client = await this.pool.connect();
     let record;
     let isDuplicate = false;
-    try {
+    await withCheckedOutClient(this.pool, async (client) => {
       await client.query('BEGIN');
       try {
         const ins = await client.query(
@@ -140,9 +140,7 @@ class PostgresProviderRail {
         try { await client.query('ROLLBACK'); } catch {}
         throw e;
       }
-    } finally {
-      client.release();
-    }
+    }, { rawErrors: true });
 
     this._payments[record.paymentId] = record;
 
@@ -183,8 +181,7 @@ class PostgresProviderRail {
       await this.onBeforeExternalCommit({ phase: 'refund', paymentId, amount: Number(amount), idempotencyKey });
     }
 
-    const client = await this.pool.connect();
-    try {
+    return withCheckedOutClient(this.pool, async (client) => {
       await client.query('BEGIN');
       try {
         const payRes = await client.query('SELECT * FROM provider_sim.payments WHERE payment_id = $1 FOR UPDATE', [paymentId]);
@@ -234,9 +231,7 @@ class PostgresProviderRail {
         try { await client.query('ROLLBACK'); } catch {}
         throw e;
       }
-    } finally {
-      client.release();
-    }
+    }, { rawErrors: true });
   }
 
   async getRefundStatusAsync(paymentId, idempotencyKey = null) {

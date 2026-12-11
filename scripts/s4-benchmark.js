@@ -18,6 +18,7 @@ const DOCKER_BIN = fs.existsSync('C:\\Program Files\\Docker\\Docker\\resources\\
   : 'docker';
 const BASE_URL = process.env.BASE_URL || 'http://127.0.0.1:18080';
 const PG_URL = process.env.COMPOSE_DATABASE_URL || 'postgres://saga:saga_local_dev@127.0.0.1:15433/saga_runtime';
+const API_KEY = process.env.BENCH_API_KEY || 'local-compose-operator-key';
 const SEED = Number(process.env.BENCH_SEED || 20261211);
 
 function median(nums) {
@@ -68,6 +69,7 @@ async function runSingleTrial(pool, tmpDir, cfg) {
     '--summary-trend-stats', 'avg,min,med,max,p(90),p(95),p(99)',
     '--summary-export', sumPath,
     '-e', `BASE_URL=${BASE_URL}`,
+    '-e', `API_KEY=${API_KEY}`,
     '-e', `WORKLOAD=${cfg.workload}`,
     '-e', `VUS=${cfg.vus}`,
     '-e', `DURATION=${cfg.duration}`,
@@ -195,6 +197,7 @@ async function main() {
     }
 
     const dockerStats = execFileSync(DOCKER_BIN, ['stats', '--no-stream', '--format', '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}'], { encoding: 'utf8' });
+    const containerImages = execFileSync(DOCKER_BIN, ['compose', 'images', '--format', 'json'], { cwd: ROOT, encoding: 'utf8' });
     const oracle = await verifyGlobalDatabaseInvariants(pool);
 
     const report = {
@@ -204,6 +207,10 @@ async function main() {
         nodeVersion: process.version,
         postgresVersion: pgVer,
         k6Version,
+        authMode: 'enforced',
+        containerImages: containerImages.trim().split(/\r?\n/).filter(Boolean).map(l => {
+          try { return JSON.parse(l); } catch { return l; }
+        }),
         hostCpu: os.cpus()[0]?.model,
         hostCores: os.cpus().length,
         hostTotalRamGb: Number((os.totalmem() / (1024 ** 3)).toFixed(2)),

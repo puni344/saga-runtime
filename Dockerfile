@@ -5,11 +5,12 @@ ENV NODE_ENV=production
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && chown -R node:node /app
+RUN npm ci --omit=dev && npm cache clean --force && chown -R node:node /app
 
 COPY --chown=node:node src ./src
 COPY --chown=node:node migrations ./migrations
 COPY --chown=node:node static ./static
+COPY --chown=node:node scripts/run-migrations.js ./scripts/run-migrations.js
 
 USER node
 

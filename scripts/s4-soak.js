@@ -17,6 +17,7 @@ const DOCKER_BIN = fs.existsSync('C:\\Program Files\\Docker\\Docker\\resources\\
 const BASE_URL = process.env.BASE_URL || 'http://127.0.0.1:18080';
 const PG_URL = process.env.COMPOSE_DATABASE_URL || 'postgres://saga:saga_local_dev@127.0.0.1:15433/saga_runtime';
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || 'local-compose-webhook-secret';
+const API_KEY = process.env.SOAK_API_KEY || 'local-compose-operator-key';
 const SOAK_SECONDS = Number(process.env.SOAK_SECONDS || 600);
 const CONCURRENCY = Number(process.env.SOAK_VUS || 12);
 const SAMPLE_EVERY_SEC = Number(process.env.SOAK_SAMPLE_SEC || 30);
@@ -44,7 +45,11 @@ async function sampleState(pool, latencyWindow) {
   `);
   const row = dbRes.rows[0];
   let metricsSnap = null;
-  try { metricsSnap = await fetch(`${BASE_URL}/api/metrics`).then(r => r.json()); } catch {}
+  try {
+    metricsSnap = await fetch(`${BASE_URL}/api/metrics`, {
+      headers: { 'Authorization': `Bearer ${API_KEY}` }
+    }).then(r => r.json());
+  } catch {}
 
   return {
     ts: new Date().toISOString(),
@@ -102,13 +107,13 @@ async function main() {
           const key = `soak-${startMs}-v${vu}-i${iter}`;
           const amt = 1000 + ((vu + iter) % 250);
           const b = await fetch(`${BASE_URL}/api/begin`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${API_KEY}` },
             body: JSON.stringify({ idempotencyKey: key, amount: amt, scenario })
           });
           if (!b.ok) { stats.unexpectedErrors++; continue; }
           const bj = await b.json();
           const a = await fetch(`${BASE_URL}/api/attempt`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${API_KEY}` },
             body: JSON.stringify({ sagaId: bj.sagaId })
           });
           if (a.status === 200) {
@@ -130,7 +135,7 @@ async function main() {
               else stats.unexpectedErrors++;
             } else if (iter % 7 === 0) {
               const cmp = await fetch(`${BASE_URL}/api/compensate`, {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${API_KEY}` },
                 body: JSON.stringify({ sagaId: bj.sagaId, reason: 'soak-refund' })
               });
               if (cmp.ok) stats.okRefunds++;

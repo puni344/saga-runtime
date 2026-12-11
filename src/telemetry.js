@@ -1,11 +1,14 @@
 const crypto = require('crypto');
 
-const SENSITIVE_KEY_RE = /^(authorization|cookie|set-cookie|x-webhook-signature|api_?key|secret|password|token|database_url|connectionstring)$/i;
+const SENSITIVE_KEY_RE = /^(authorization|cookie|set-cookie|x-webhook-signature|x-api-key|api_?key|webhook_?secret|signing_?secret|ai_api_key|secret|password|token|database_url|migration_database_url|connectionstring)$/i;
 
 function redactValue(obj, depth = 0) {
   if (obj == null || depth > 4) return obj;
   if (typeof obj === 'string') {
-    return obj.replace(/(postgres(?:ql)?:\/\/[^:\s]+:)[^@\s]+(@)/gi, '$1[REDACTED]$2');
+    return obj
+      .replace(/(postgres(?:ql)?:\/\/[^:\s]+:)[^@\s]+(@)/gi, '$1[REDACTED]$2')
+      .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]')
+      .replace(/([?&](?:key|api_?key|token|secret)=)[^&\s]+/gi, '$1[REDACTED]');
   }
   if (Array.isArray(obj)) return obj.map(v => redactValue(v, depth + 1));
   if (typeof obj !== 'object') return obj;

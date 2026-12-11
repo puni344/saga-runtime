@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { Client, Pool } = require('pg');
+const { assertSafeDatabaseTarget } = require('../../src/persistence/factory');
 
 function getTestDatabaseUrl() {
   return process.env.TEST_DATABASE_URL || null;
@@ -20,6 +21,7 @@ function validateSafeDbName(name) {
 
 async function createIsolatedPgDatabase(baseUrl = getTestDatabaseUrl()) {
   if (!baseUrl) return null;
+  assertSafeDatabaseTarget(baseUrl, 'isolated-test');
   const dbName = validateSafeDbName('saga_test_' + crypto.randomBytes(6).toString('hex'));
   const admin = new Client({ connectionString: baseUrl });
   await admin.connect();

@@ -9,6 +9,27 @@ const { validateProviderAdapter } = require('../rail-contract');
 const { Telemetry } = require('../telemetry');
 const { RecoveryWorker } = require('../recovery/worker');
 
+const LOCAL_DB_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', 'postgres', 'saga-postgres', 'saga-pg']);
+
+function assertSafeDatabaseTarget(connectionString, context = 'test') {
+  if (!connectionString || typeof connectionString !== 'string') return;
+  let parsed;
+  try {
+    parsed = new URL(connectionString);
+  } catch {
+    throw new Error(`UNSAFE_DB_TARGET: invalid ${context} PostgreSQL connection URL`);
+  }
+  const host = (parsed.hostname || '').toLowerCase();
+  const allowRemote = process.env.ALLOW_NONLOCAL_TEST_DB === 'true';
+  if (!allowRemote && !LOCAL_DB_HOSTS.has(host)) {
+    throw new Error(`UNSAFE_DB_TARGET: refusing destructive ${context} action against non-local host "${host}"`);
+  }
+  const dbName = decodeURIComponent((parsed.pathname || '').replace(/^\//, ''));
+  if (/prod|production|live/i.test(dbName) && !allowRemote) {
+    throw new Error(`UNSAFE_DB_TARGET: refusing destructive ${context} action against database "${dbName}"`);
+  }
+}
+
 function resolveBackendName(env = process.env) {
   const raw = (env.STORE_BACKEND || 'sqlite').trim().toLowerCase();
   if (raw !== 'sqlite' && raw !== 'postgres') {
@@ -99,4 +120,4 @@ async function createPersistenceFromEnv(env = process.env, opts = {}) {
   };
 }
 
-module.exports = { resolveBackendName, createPersistenceFromEnv };
+module.exports = { resolveBackendName, createPersistenceFromEnv, assertSafeDatabaseTarget };

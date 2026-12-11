@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-12-11T05:07:40.525Z",
-  "sourceDb": "saga_test_776e6da6b211",
-  "restoredDb": "saga_test_867e5c060aa1",
-  "dumpBytes": 21174,
+  "generatedAt": "2026-12-11T05:58:56.720Z",
+  "sourceDb": "saga_test_7b60d21411b0",
+  "restoredDb": "saga_test_236813ad7f01",
+  "dumpBytes": 21227,
   "schemaVersionOk": true,
   "appliedMigrations": [
     1,

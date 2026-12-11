@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { PERSISTENCE_ERRORS, createPersistenceError } = require('./contract');
+const { withCheckedOutClient } = require('./pg-errors');
 
 const DEFAULT_MIGRATIONS_DIR = path.join(__dirname, '..', '..', 'migrations');
 const MIGRATION_LOCK_KEY = 847291002;
@@ -51,64 +52,64 @@ function schemaError(message) {
 async function runMigrations(pool, opts = {}) {
   const migrationsDir = opts.migrationsDir || DEFAULT_MIGRATIONS_DIR;
   const migrations = opts.migrations || loadMigrationFiles(migrationsDir);
-  const client = await pool.connect();
-  let lockHeld = false;
-  try {
-    await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
-    lockHeld = true;
+  return withCheckedOutClient(pool, async (client) => {
+    let lockHeld = false;
+    try {
+      await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
+      lockHeld = true;
 
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS schema_migrations (
-        version INTEGER PRIMARY KEY,
-        name TEXT NOT NULL,
-        checksum TEXT NOT NULL,
-        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )
-    `);
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          checksum TEXT NOT NULL,
+          applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
 
-    const appliedRes = await client.query('SELECT version, name, checksum FROM schema_migrations ORDER BY version ASC');
-    const appliedMap = new Map(appliedRes.rows.map(r => [Number(r.version), r]));
-    const diskMap = new Map(migrations.map(m => [m.version, m]));
+      const appliedRes = await client.query('SELECT version, name, checksum FROM schema_migrations ORDER BY version ASC');
+      const appliedMap = new Map(appliedRes.rows.map(r => [Number(r.version), r]));
+      const diskMap = new Map(migrations.map(m => [m.version, m]));
 
-    for (const [ver, row] of appliedMap.entries()) {
-      const disk = diskMap.get(ver);
-      if (!disk) {
-        throw schemaError(`SCHEMA_INCOMPATIBLE: database has unknown migration version ${ver} (${row.name})`);
+      for (const [ver, row] of appliedMap.entries()) {
+        const disk = diskMap.get(ver);
+        if (!disk) {
+          throw schemaError(`SCHEMA_INCOMPATIBLE: database has unknown migration version ${ver} (${row.name})`);
+        }
+        if (disk.checksum !== row.checksum) {
+          throw schemaError(`SCHEMA_INCOMPATIBLE: migration ${ver} (${row.name}) checksum mismatch`);
+        }
       }
-      if (disk.checksum !== row.checksum) {
-        throw schemaError(`SCHEMA_INCOMPATIBLE: migration ${ver} (${row.name}) checksum mismatch`);
+
+      const newlyApplied = [];
+      for (const mig of migrations) {
+        if (appliedMap.has(mig.version)) continue;
+        await client.query('BEGIN');
+        try {
+          await client.query(mig.sql);
+          await client.query(
+            'INSERT INTO schema_migrations (version, name, checksum) VALUES ($1, $2, $3)',
+            [mig.version, mig.name, mig.checksum]
+          );
+          await client.query('COMMIT');
+          newlyApplied.push(mig.version);
+        } catch (e) {
+          try { await client.query('ROLLBACK'); } catch {}
+          throw e;
+        }
+      }
+
+      return {
+        currentVersion: migrations.length ? migrations[migrations.length - 1].version : 0,
+        newlyApplied,
+        totalMigrations: migrations.length
+      };
+    } finally {
+      if (lockHeld) {
+        try { await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_LOCK_KEY]); } catch {}
       }
     }
-
-    const newlyApplied = [];
-    for (const mig of migrations) {
-      if (appliedMap.has(mig.version)) continue;
-      await client.query('BEGIN');
-      try {
-        await client.query(mig.sql);
-        await client.query(
-          'INSERT INTO schema_migrations (version, name, checksum) VALUES ($1, $2, $3)',
-          [mig.version, mig.name, mig.checksum]
-        );
-        await client.query('COMMIT');
-        newlyApplied.push(mig.version);
-      } catch (e) {
-        try { await client.query('ROLLBACK'); } catch {}
-        throw e;
-      }
-    }
-
-    return {
-      currentVersion: migrations.length ? migrations[migrations.length - 1].version : 0,
-      newlyApplied,
-      totalMigrations: migrations.length
-    };
-  } finally {
-    if (lockHeld) {
-      try { await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_LOCK_KEY]); } catch {}
-    }
-    client.release();
-  }
+  }, { rawErrors: true });
 }
 
 async function verifySchemaVersion(pool, opts = {}) {

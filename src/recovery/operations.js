@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const { PERSISTENCE_ERRORS, createPersistenceError } = require('../persistence/contract');
-const { mapPgError } = require('../persistence/pg-errors');
+const { mapPgError, withCheckedOutClient } = require('../persistence/pg-errors');
 const { parseMoneyScaled, scaledToPgString } = require('../money');
 
 function staleLeaseError(detail = 'CONCURRENT_ACCESS: stale worker lease or fencing token superseded') {
@@ -39,8 +39,7 @@ class OperationCoordinator {
     maxAttempts = 5,
     authorizedBy = 'api'
   }) {
-    const client = await this.pool.connect().catch(e => { throw mapPgError(e); });
-    try {
+    return withCheckedOutClient(this.pool, async (client) => {
       await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
       try {
         const sagaRes = await client.query(
@@ -140,11 +139,7 @@ class OperationCoordinator {
         try { await client.query('ROLLBACK'); } catch {}
         throw e;
       }
-    } catch (e) {
-      throw mapPgError(e);
-    } finally {
-      client.release();
-    }
+    }, { telemetry: this.telemetry });
   }
 
   // Ensure a durable operation exists without claiming it (used for testing
@@ -235,8 +230,7 @@ class OperationCoordinator {
   // Escalate any expired operations that have exhausted max_attempts to MANUAL_REVIEW,
   // then claim up to batchSize eligible recoverable operations with SKIP LOCKED.
   async claimRecoveryBatch({ workerId, batchSize = 10, leaseMs = 5000 }) {
-    const client = await this.pool.connect().catch(e => { throw mapPgError(e); });
-    try {
+    return withCheckedOutClient(this.pool, async (client) => {
       await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
       try {
         await client.query(
@@ -292,11 +286,7 @@ class OperationCoordinator {
         try { await client.query('ROLLBACK'); } catch {}
         throw e;
       }
-    } catch (e) {
-      throw mapPgError(e);
-    } finally {
-      client.release();
-    }
+    }, { telemetry: this.telemetry });
   }
 
   // Finalize an operation AND update sagas/rail_payments/events atomically,
@@ -313,9 +303,9 @@ class OperationCoordinator {
     providerRefundId = null,
     event = null
   }) {
-    const client = await this.pool.connect().catch(e => { throw mapPgError(e); });
-    try {
+    return withCheckedOutClient(this.pool, async (client) => {
       await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      let commitAttempted = false;
       try {
         // Canonical lock order across ALL coordinator transactions:
         // 1) sagas FOR UPDATE, 2) payment_operations FOR UPDATE.
@@ -482,6 +472,7 @@ class OperationCoordinator {
           );
         }
 
+        commitAttempted = true;
         try {
           await client.query('COMMIT');
         } catch (commitErr) {
@@ -491,14 +482,12 @@ class OperationCoordinator {
         }
         return { snapshot: nextSnap, version: nextVersion };
       } catch (e) {
-        try { await client.query('ROLLBACK'); } catch {}
+        if (!commitAttempted) {
+          try { await client.query('ROLLBACK'); } catch {}
+        }
         throw e;
       }
-    } catch (e) {
-      throw mapPgError(e);
-    } finally {
-      client.release();
-    }
+    }, { telemetry: this.telemetry });
   }
 
   async scheduleRetryOrEscalate({
@@ -512,8 +501,7 @@ class OperationCoordinator {
     providerRefundId = null,
     sagaStateUpdate = null
   }) {
-    const client = await this.pool.connect().catch(e => { throw mapPgError(e); });
-    try {
+    return withCheckedOutClient(this.pool, async (client) => {
       await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
       try {
         // Canonical lock order: sagas FOR UPDATE before payment_operations FOR UPDATE.
@@ -590,11 +578,7 @@ class OperationCoordinator {
         try { await client.query('ROLLBACK'); } catch {}
         throw e;
       }
-    } catch (e) {
-      throw mapPgError(e);
-    } finally {
-      client.release();
-    }
+    }, { telemetry: this.telemetry });
   }
 
   async cancelOperationsForReviewDenial(sagaId) {
@@ -627,8 +611,7 @@ class OperationCoordinator {
   // settled provider charge exists, denial is rejected (CONCURRENT_ACCESS) so external debits
   // cannot be silenced — settled charges must be compensated via /api/compensate.
   async resolveReviewTransaction(sagaId, reviewAction, verifier = 'verifier:v1') {
-    const client = await this.pool.connect().catch(e => { throw mapPgError(e); });
-    try {
+    return withCheckedOutClient(this.pool, async (client) => {
       await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
       try {
         const sRes = await client.query(
@@ -708,11 +691,7 @@ class OperationCoordinator {
         try { await client.query('ROLLBACK'); } catch {}
         throw e;
       }
-    } catch (e) {
-      throw mapPgError(e);
-    } finally {
-      client.release();
-    }
+    }, { telemetry: this.telemetry });
   }
 
   async recordWebhookEventAtomic({ eventId, providerPaymentId, eventType, receivedAt, payloadHash, signature }) {
@@ -898,13 +877,13 @@ class OperationCoordinator {
       ? await this.rail.getPaymentStatusAsync(engine.paymentId, engine.idempotencyKey)
       : await this.rail.getPaymentStatusAsync(engine.paymentId, engine.idempotencyKey);
 
-    const client = await this.pool.connect().catch(e => { throw mapPgError(e); });
-    try {
+    return withCheckedOutClient(this.pool, async (client) => {
       await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
       try {
-        const sRes = await client.query('SELECT snapshot, version FROM sagas WHERE saga_id = $1 FOR UPDATE', [sagaId]);
+        const sRes = await client.query('SELECT snapshot, version, fencing_token FROM sagas WHERE saga_id = $1 FOR UPDATE', [sagaId]);
         if (sRes.rows.length === 0) { await client.query('ROLLBACK'); return null; }
         const curVersion = Number(sRes.rows[0].version);
+        const curSagaFence = Number(sRes.rows[0].fencing_token || 0);
         const snap = typeof sRes.rows[0].snapshot === 'string' ? JSON.parse(sRes.rows[0].snapshot) : JSON.parse(JSON.stringify(sRes.rows[0].snapshot));
         const { SagaEngine } = require('../saga');
         const e = new SagaEngine({ data: snap, store: this.store, rail: this.rail, expectedVersion: curVersion });
@@ -916,35 +895,22 @@ class OperationCoordinator {
         e._applyReconcileResult(statusRes);
         const nextVersion = curVersion + 1;
         const nextSnap = e.toResult();
+        const nextFence = await this._closeOpenOpsMonotonicFence(client, sagaId, curSagaFence, e.state);
         await client.query(
           `UPDATE sagas
               SET snapshot = $1::jsonb, version = $2, state = $3,
                   provider_payment_id = COALESCE($4, provider_payment_id),
-                  fencing_token = fencing_token + 1, updated_at = NOW()
-            WHERE saga_id = $5 AND version = $6`,
-          [JSON.stringify(nextSnap), nextVersion, e.state, e.providerPaymentId || null, sagaId, curVersion]
+                  fencing_token = $5, updated_at = NOW()
+            WHERE saga_id = $6 AND version = $7`,
+          [JSON.stringify(nextSnap), nextVersion, e.state, e.providerPaymentId || null, nextFence, sagaId, curVersion]
         );
-        if (['SUCCEEDED', 'FAILED', 'REFUNDED'].includes(e.state)) {
-          const opStatus = e.state === 'FAILED' ? 'FAILED' : 'SUCCEEDED';
-          await client.query(
-            `UPDATE payment_operations
-                SET status = $1, lease_owner = NULL, lease_expires_at = NULL,
-                    fencing_token = fencing_token + 1, updated_at = NOW()
-              WHERE saga_id = $2 AND status NOT IN ('SUCCEEDED', 'FAILED', 'MANUAL_REVIEW')`,
-            [opStatus, sagaId]
-          );
-        }
         await client.query('COMMIT');
         return nextSnap;
       } catch (err) {
         try { await client.query('ROLLBACK'); } catch {}
         throw err;
       }
-    } catch (err) {
-      throw mapPgError(err);
-    } finally {
-      client.release();
-    }
+    }, { telemetry: this.telemetry });
   }
 
   async executeHttpCompensate(sagaId, reason, leaseOwner, { retryExisting = false } = {}) {
@@ -1062,12 +1028,12 @@ class OperationCoordinator {
       await this.rail.setPaymentStatusAsync(payload.providerPaymentId, payload.status);
     }
 
-    const client = await this.pool.connect().catch(e => { throw mapPgError(e); });
-    try {
+    return withCheckedOutClient(this.pool, async (client) => {
       await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
       try {
-        const sRes = await client.query('SELECT snapshot, version FROM sagas WHERE saga_id = $1 FOR UPDATE', [sagaId]);
+        const sRes = await client.query('SELECT snapshot, version, fencing_token FROM sagas WHERE saga_id = $1 FOR UPDATE', [sagaId]);
         const curVer = Number(sRes.rows[0].version);
+        const curSagaFence = Number(sRes.rows[0].fencing_token || 0);
         const rawSnap = typeof sRes.rows[0].snapshot === 'string' ? JSON.parse(sRes.rows[0].snapshot) : JSON.parse(JSON.stringify(sRes.rows[0].snapshot));
         const { SagaEngine } = require('../saga');
         const e = new SagaEngine({ data: rawSnap, store: this.store, rail: this.rail, expectedVersion: curVer });
@@ -1084,21 +1050,13 @@ class OperationCoordinator {
           e._log('WEBHOOK_PAYMENT_FACT', { eventId, providerPaymentId: payload.providerPaymentId, status: payload.status });
           e._applyReconcileResult({ status: payload.status, paymentId: e.paymentId });
           const nextSnap = e.toResult();
+          const nextFence = await this._closeOpenOpsMonotonicFence(client, sagaId, curSagaFence, e.state);
           await client.query(
             `UPDATE sagas
-                SET snapshot = $1::jsonb, version = $2, state = $3, fencing_token = fencing_token + 1, updated_at = NOW()
-              WHERE saga_id = $4 AND version = $5`,
-            [JSON.stringify(nextSnap), curVer + 1, e.state, sagaId, curVer]
+                SET snapshot = $1::jsonb, version = $2, state = $3, fencing_token = $4, updated_at = NOW()
+              WHERE saga_id = $5 AND version = $6`,
+            [JSON.stringify(nextSnap), curVer + 1, e.state, nextFence, sagaId, curVer]
           );
-          if (['SUCCEEDED', 'FAILED', 'REFUNDED'].includes(e.state)) {
-            await client.query(
-              `UPDATE payment_operations
-                  SET status = $1, lease_owner = NULL, lease_expires_at = NULL,
-                      fencing_token = fencing_token + 1, updated_at = NOW()
-                WHERE saga_id = $2 AND status NOT IN ('SUCCEEDED', 'FAILED', 'MANUAL_REVIEW')`,
-              [e.state === 'FAILED' ? 'FAILED' : 'SUCCEEDED', sagaId]
-            );
-          }
           await client.query('UPDATE events SET applied_at = NOW() WHERE event_id = $1', [eventId]);
           outcome = e._eventResponse(true, { eventId });
         } else {
@@ -1110,11 +1068,32 @@ class OperationCoordinator {
         try { await client.query('ROLLBACK'); } catch {}
         throw err;
       }
-    } catch (err) {
-      throw mapPgError(err);
-    } finally {
-      client.release();
+    }, { telemetry: this.telemetry });
+  }
+
+  // Locks open operations after sagas FOR UPDATE and advances fencing_token
+  // monolithically so sagas.fencing_token >= max(op.fencing_token) always holds.
+  async _closeOpenOpsMonotonicFence(client, sagaId, curSagaFence, nextState) {
+    const opsRes = await client.query(
+      'SELECT operation_id, fencing_token, status FROM payment_operations WHERE saga_id = $1 FOR UPDATE',
+      [sagaId]
+    );
+    let maxOpFence = 0;
+    for (const r of opsRes.rows) {
+      maxOpFence = Math.max(maxOpFence, Number(r.fencing_token || 0));
     }
+    const nextFence = Math.max(curSagaFence, maxOpFence) + 1;
+    if (['SUCCEEDED', 'FAILED', 'REFUNDED'].includes(nextState)) {
+      const opStatus = nextState === 'FAILED' ? 'FAILED' : 'SUCCEEDED';
+      await client.query(
+        `UPDATE payment_operations
+            SET status = $1, lease_owner = NULL, lease_expires_at = NULL,
+                fencing_token = $2, updated_at = NOW()
+          WHERE saga_id = $3 AND status NOT IN ('SUCCEEDED', 'FAILED', 'MANUAL_REVIEW')`,
+        [opStatus, nextFence, sagaId]
+      );
+    }
+    return nextFence;
   }
 
   _failModeFor(scenario, faultPoint) {

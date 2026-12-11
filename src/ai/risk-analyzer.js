@@ -4,6 +4,12 @@ const PROVIDER_OPENAI = 'openai';
 const PROVIDER_GEMINI = 'gemini';
 const PROVIDER_GROQ = 'groq';
 
+function scrubAiErrorText(msg) {
+  return String(msg || '')
+    .replace(/([?&](?:key|api_?key|token)=)[^&\s]+/gi, '$1[REDACTED]')
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]');
+}
+
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 class RiskAnalyzer {
@@ -96,6 +102,7 @@ class LLMRiskAnalyzer extends RiskAnalyzer {
     } catch (e) {
       clearTimeout(timer);
       if (e && e.name === 'AbortError') { const err = new Error('timeout'); err.name = 'AbortError'; err.timedOut = true; throw err; }
+      if (e && e.message) e.message = scrubAiErrorText(e.message);
       throw e;
     }
   }
@@ -119,7 +126,7 @@ class LLMRiskAnalyzer extends RiskAnalyzer {
       clearTimeout(timer);
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
-        throw Object.assign(new Error('Gemini returned ' + res.status + (errText ? ': ' + errText.slice(0, 200) : '')), { status: res.status });
+        throw Object.assign(new Error('Gemini returned ' + res.status + (errText ? ': ' + scrubAiErrorText(errText.slice(0, 200)) : '')), { status: res.status });
       }
       const data = await res.json();
       const text = data.candidates && data.candidates[0] && data.candidates[0].content
@@ -129,6 +136,7 @@ class LLMRiskAnalyzer extends RiskAnalyzer {
     } catch (e) {
       clearTimeout(timer);
       if (e && e.name === 'AbortError') { const err = new Error('timeout'); err.name = 'AbortError'; err.timedOut = true; throw err; }
+      if (e && e.message) e.message = scrubAiErrorText(e.message);
       throw e;
     }
   }

@@ -1,6 +1,6 @@
 const { Pool } = require('pg');
 const { PERSISTENCE_ERRORS, createPersistenceError } = require('./contract');
-const { mapPgError } = require('./pg-errors');
+const { mapPgError, withCheckedOutClient } = require('./pg-errors');
 const { runMigrations, verifySchemaVersion } = require('./migrate');
 const { SagaEngine } = require('../saga');
 const { parseMoneyScaled, scaledToPgString, moneyEquals } = require('../money');
@@ -147,6 +147,7 @@ class PostgresStore {
       idempotencyKey,
       riskFlag: metadata.riskFlag,
       review: metadata.review,
+      clientId: metadata.clientId || null,
       context: metadata.context,
       expectedVersion: 1
     });
@@ -255,16 +256,9 @@ class PostgresStore {
     const snapshotObj = saga.toResult();
     const snapshotJson = JSON.stringify(snapshotObj);
 
-    let client;
-    try {
-      client = await this.pool.connect();
-    } catch (e) {
-      throw mapPgError(e);
-    }
-
-    let nextVersion;
-    let committed = false;
-    try {
+    const nextVersion = await withCheckedOutClient(this.pool, async (client) => {
+      let txNextVersion;
+      let committed = false;
       await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
       try {
         const cur = await client.query('SELECT version FROM sagas WHERE saga_id = $1 FOR UPDATE', [sagaId]);
@@ -274,7 +268,7 @@ class PostgresStore {
             await client.query('ROLLBACK');
             throw createPersistenceError(PERSISTENCE_ERRORS.CONCURRENT_ACCESS, 'CONCURRENT_ACCESS');
           }
-          nextVersion = currentVersion + 1;
+          txNextVersion = currentVersion + 1;
           const upd = await client.query(
             `UPDATE sagas
                 SET snapshot = $1::jsonb,
@@ -284,7 +278,7 @@ class PostgresStore {
                     amount_minor = $5,
                     updated_at = NOW()
               WHERE saga_id = $6 AND version = $7`,
-            [snapshotJson, nextVersion, saga.state, saga.providerPaymentId || null, scaledToPgString(parseMoneyScaled(saga.amount)), sagaId, currentVersion]
+            [snapshotJson, txNextVersion, saga.state, saga.providerPaymentId || null, scaledToPgString(parseMoneyScaled(saga.amount)), sagaId, currentVersion]
           );
           if (upd.rowCount !== 1) {
             await client.query('ROLLBACK');
@@ -295,7 +289,7 @@ class PostgresStore {
             await client.query('ROLLBACK');
             throw createPersistenceError(PERSISTENCE_ERRORS.CONCURRENT_ACCESS, 'CONCURRENT_ACCESS');
           }
-          nextVersion = 1;
+          txNextVersion = 1;
           const ins = await client.query(
             `INSERT INTO sagas (
                saga_id, idempotency_key, payment_intent_id, amount_minor, state,
@@ -363,17 +357,14 @@ class PostgresStore {
           mappedCommitErr.commitAmbiguous = true;
           throw mappedCommitErr;
         }
+        return txNextVersion;
       } catch (e) {
         if (!committed) {
           try { await client.query('ROLLBACK'); } catch {}
         }
         throw e;
       }
-    } catch (e) {
-      throw mapPgError(e);
-    } finally {
-      client.release();
-    }
+    }, { telemetry: this.telemetry });
 
     saga._expectedVersion = nextVersion;
     if (saga._pendingEvent) delete saga._pendingEvent;
@@ -382,13 +373,7 @@ class PostgresStore {
 
   async delete(sagaId) {
     this._requireReady();
-    let client;
-    try {
-      client = await this.pool.connect();
-    } catch (e) {
-      throw mapPgError(e);
-    }
-    try {
+    return withCheckedOutClient(this.pool, async (client) => {
       await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
       let deleted = false;
       try {
@@ -411,11 +396,7 @@ class PostgresStore {
         try { await client.query('ROLLBACK'); } catch {}
         throw e;
       }
-    } catch (e) {
-      throw mapPgError(e);
-    } finally {
-      client.release();
-    }
+    }, { telemetry: this.telemetry });
   }
 
   async list() {

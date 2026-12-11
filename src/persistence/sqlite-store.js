@@ -318,6 +318,7 @@ class SqliteStore {
     const engine = new SagaEngine({
       store: engineStore, amount, scenario, rail: this.rail, idempotencyKey,
       riskFlag: metadata.riskFlag, review: metadata.review,
+      clientId: metadata.clientId || null,
       context: metadata.context,
       expectedVersion: 1
     });
