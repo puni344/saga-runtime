@@ -107,8 +107,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && req.url === '/api/begin') {
       const { idempotencyKey, amount, scenario } = await body(req);
       const result = adapter.operations
-        ? await adapter.begin(idempotencyKey, Number(amount), scenario)
-        : await adapter.withLock('__begin_' + (idempotencyKey || ''), () => adapter.begin(idempotencyKey, Number(amount), scenario));
+        ? await adapter.begin(idempotencyKey, amount, scenario)
+        : await adapter.withLock('__begin_' + (idempotencyKey || ''), () => adapter.begin(idempotencyKey, amount, scenario));
       return send(res, 200, result, 'application/json; charset=utf-8', extraHeaders);
     }
     if (req.method === 'POST' && req.url === '/api/attempt') {
@@ -176,7 +176,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && req.url === '/api/simulate') {
       const { amount, scenario } = await body(req);
-      const engine = new (require('./saga').SagaEngine)({ amount: Number(amount), scenario, rail });
+      const engine = new (require('./saga').SagaEngine)({ amount, scenario, rail });
       const result = await engine.run();
       return send(res, 200, result);
     }
@@ -246,13 +246,15 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && req.url === '/api/review') {
       const { sagaId, decision: reviewAction } = await body(req);
       if (!sagaId || typeof sagaId !== 'string') return send(res, 400, { error: 'sagaId required' }, 'application/json; charset=utf-8', extraHeaders);
+      if (reviewAction !== 'approve' && reviewAction !== 'deny') return send(res, 400, { error: 'decision must be approve or deny' }, 'application/json; charset=utf-8', extraHeaders);
+      if (adapter.operations && typeof adapter.operations.resolveReviewTransaction === 'function') {
+        const resObj = await adapter.operations.resolveReviewTransaction(sagaId, reviewAction);
+        if (!resObj) return send(res, 404, { error: 'Saga not found' }, 'application/json; charset=utf-8', extraHeaders);
+        return send(res, 200, resObj, 'application/json; charset=utf-8', extraHeaders);
+      }
       const engine = await adapter.load(sagaId);
       if (!engine) return send(res, 404, { error: 'Saga not found' }, 'application/json; charset=utf-8', extraHeaders);
-      if (reviewAction !== 'approve' && reviewAction !== 'deny') return send(res, 400, { error: 'decision must be approve or deny' }, 'application/json; charset=utf-8', extraHeaders);
       const result = await adapter.withLock(sagaId, () => engine.resolveReviewAsync(reviewAction));
-      if (reviewAction === 'deny' && adapter.operations) {
-        await adapter.operations.cancelOperationsForReviewDenial(sagaId);
-      }
       return send(res, 200, { ...result, saga: engine.toResult() }, 'application/json; charset=utf-8', extraHeaders);
     }
     if (req.method === 'POST' && req.url === '/api/evaluate') {

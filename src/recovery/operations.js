@@ -259,7 +259,7 @@ class OperationCoordinator {
               AND po.attempt_count < po.max_attempts
               AND po.next_retry_at <= NOW()
               AND (po.lease_expires_at IS NULL OR po.lease_expires_at <= NOW())
-              AND COALESCE(s.snapshot->'review'->>'status', 'NONE') NOT IN ('PENDING', 'DENIED')
+              AND (po.operation_type = 'REFUND' OR COALESCE(s.snapshot->'review'->>'status', 'NONE') NOT IN ('PENDING', 'DENIED'))
             ORDER BY po.next_retry_at ASC, po.created_at ASC
             FOR UPDATE OF po SKIP LOCKED
             LIMIT $1`,
@@ -330,7 +330,7 @@ class OperationCoordinator {
           targetSagaId = idRes.rows[0].saga_id;
         }
 
-        const sagaRes = await client.query('SELECT snapshot, version, fencing_token FROM sagas WHERE saga_id = $1 FOR UPDATE', [targetSagaId]);
+        const sagaRes = await client.query('SELECT idempotency_key, snapshot, version, fencing_token FROM sagas WHERE saga_id = $1 FOR UPDATE', [targetSagaId]);
         if (sagaRes.rows.length === 0) {
           await client.query('ROLLBACK');
           throw createPersistenceError(PERSISTENCE_ERRORS.CONCURRENT_ACCESS, 'Saga missing during finalization');
@@ -366,9 +366,32 @@ class OperationCoordinator {
         const engine = new SagaEngine({ data: rawSnap, store: this.store, rail: this.rail, expectedVersion: currentVersion });
         await mutateEngine(engine);
 
-        if (engine.review && engine.review.status === 'DENIED') {
-          await client.query('ROLLBACK');
-          throw reviewGateError('DENIED', 'REVIEW_DENIED_BLOCKS_FINALIZATION');
+        let effectiveFinalOpStatus = finalOpStatus;
+        let enqueuePostCommitDenialRefund = false;
+        if (op.operation_type !== 'REFUND' && engine.review && engine.review.status === 'DENIED') {
+          let provPay = null;
+          try {
+            const pRes = await client.query(
+              'SELECT status, payment_id, provider_payment_id FROM provider_sim.payments WHERE idempotency_key = $1',
+              [sRow.idempotency_key]
+            );
+            provPay = pRes.rows[0] || null;
+          } catch {}
+          if (!provPay || provPay.status !== 'SUCCEEDED') {
+            await client.query('ROLLBACK');
+            throw reviewGateError('DENIED', 'REVIEW_DENIED_BLOCKS_FINALIZATION');
+          }
+          // Provider ALREADY committed charge before DENIED took effect: NEVER strand charge.
+          // Record the ledger debit truthfully, move saga to COMPENSATING, and atomically enqueue REFUND.
+          if (!engine.paymentId) engine.paymentId = provPay.payment_id;
+          engine.external.status = 'SUCCEEDED';
+          engine.external.paymentId = provPay.provider_payment_id || provPay.payment_id;
+          engine.commitLedger();
+          engine.compensationCount = Math.max(1, Number(engine.compensationCount || 0));
+          engine._transition('COMPENSATING', 'post-commit human review denial triggers automatic compensation');
+          engine._log('REVIEW_DENIED_POST_COMMIT_AUTO_COMPENSATE', { paymentId: engine.paymentId, operationId });
+          effectiveFinalOpStatus = 'SUCCEEDED';
+          enqueuePostCommitDenialRefund = true;
         }
 
         const nextVersion = currentVersion + 1;
@@ -405,8 +428,29 @@ class OperationCoordinator {
                   last_error = NULL,
                   updated_at = NOW()
             WHERE operation_id = $4 AND fencing_token = $5`,
-          [finalOpStatus, providerPaymentId || engine.providerPaymentId || null, providerRefundId || null, operationId, Number(fencingToken)]
+          [effectiveFinalOpStatus, providerPaymentId || engine.providerPaymentId || null, providerRefundId || null, operationId, Number(fencingToken)]
         );
+
+        if (enqueuePostCommitDenialRefund) {
+          await client.query(
+            `INSERT INTO payment_operations (
+               operation_id, saga_id, operation_type, idempotency_key, amount_decimal,
+               provider_payment_id, status, attempt_count, max_attempts, fencing_token,
+               next_retry_at, authorized_by
+             ) VALUES (
+               $1, $2, 'REFUND', $3, $4, $5, 'AUTHORIZED', 0, 5, $6, NOW(), 'policy:post_commit_denial'
+             )
+             ON CONFLICT (operation_type, idempotency_key) DO NOTHING`,
+            [
+              this._opId(),
+              targetSagaId,
+              `${sRow.idempotency_key}:refund`,
+              scaledToPgString(parseMoneyScaled(engine.amount)),
+              engine.paymentId || provPay?.payment_id || null,
+              Number(fencingToken)
+            ]
+          );
+        }
 
         if (this.rail && engine.paymentId) {
           const rec = this.rail.getPaymentRecordAsync
@@ -562,9 +606,113 @@ class OperationCoordinator {
               fencing_token = fencing_token + 1,
               last_error = 'REVIEW_DENIED',
               updated_at = NOW()
-        WHERE saga_id = $1 AND status NOT IN ('SUCCEEDED', 'FAILED', 'MANUAL_REVIEW')`,
+        WHERE saga_id = $1 AND operation_type <> 'REFUND' AND status NOT IN ('SUCCEEDED', 'FAILED', 'MANUAL_REVIEW')`,
       [sagaId]
     );
+  }
+
+  async finalizePostCommitDenial({ operationId, fencingToken, leaseOwner, sagaId }) {
+    return this.finalizeWithFence({
+      operationId,
+      fencingToken,
+      leaseOwner,
+      sagaId,
+      finalOpStatus: 'SUCCEEDED',
+      mutateEngine: () => {}
+    });
+  }
+
+  // Atomic human review resolution enforcing canonical lock ordering (sagas -> payment_operations).
+  // Denial is permitted BEFORE irreversible external submission begins; once an active claim or
+  // settled provider charge exists, denial is rejected (CONCURRENT_ACCESS) so external debits
+  // cannot be silenced — settled charges must be compensated via /api/compensate.
+  async resolveReviewTransaction(sagaId, reviewAction, verifier = 'verifier:v1') {
+    const client = await this.pool.connect().catch(e => { throw mapPgError(e); });
+    try {
+      await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      try {
+        const sRes = await client.query(
+          'SELECT saga_id, idempotency_key, state, snapshot, version, fencing_token FROM sagas WHERE saga_id = $1 FOR UPDATE',
+          [sagaId]
+        );
+        if (sRes.rows.length === 0) {
+          await client.query('ROLLBACK');
+          return null;
+        }
+        const sRow = sRes.rows[0];
+        const opsRes = await client.query(
+          'SELECT * FROM payment_operations WHERE saga_id = $1 FOR UPDATE',
+          [sagaId]
+        );
+        let provPay = null;
+        try {
+          const pRes = await client.query(
+            'SELECT status, payment_id FROM provider_sim.payments WHERE idempotency_key = $1',
+            [sRow.idempotency_key]
+          );
+          provPay = pRes.rows[0] || null;
+        } catch {}
+
+        const rawSnap = typeof sRow.snapshot === 'string' ? JSON.parse(sRow.snapshot) : JSON.parse(JSON.stringify(sRow.snapshot));
+        const { SagaEngine } = require('../saga');
+        const engine = new SagaEngine({ data: rawSnap, store: this.store, rail: this.rail, expectedVersion: Number(sRow.version) });
+
+        if (reviewAction === 'deny') {
+          const hasActiveSubmitLease = opsRes.rows.some(op =>
+            op.operation_type === 'PAYMENT_SUBMIT' &&
+            op.status === 'CLAIMED' &&
+            op.lease_owner &&
+            op.lease_expires_at &&
+            new Date(op.lease_expires_at).getTime() > Date.now()
+          );
+          const hasExternalCharge = Boolean(provPay && provPay.status === 'SUCCEEDED');
+          const pastAuthorization = ['PROCESSING', 'EXTERNAL_UNKNOWN', 'RECONCILING', 'SUCCEEDED', 'COMPENSATING', 'REFUNDED'].includes(sRow.state);
+          if (hasActiveSubmitLease || hasExternalCharge || pastAuthorization) {
+            await client.query('ROLLBACK');
+            throw createPersistenceError(
+              PERSISTENCE_ERRORS.CONCURRENT_ACCESS,
+              'CONCURRENT_ACCESS: REVIEW_CANNOT_DENY_AFTER_SUBMISSION'
+            );
+          }
+        }
+
+        const result = engine._applyResolveReview(reviewAction, verifier);
+        if (result.applied) {
+          const nextVersion = Number(sRow.version) + 1;
+          await client.query(
+            `UPDATE sagas
+                SET snapshot = $1::jsonb,
+                    version = $2,
+                    state = $3,
+                    updated_at = NOW()
+              WHERE saga_id = $4 AND version = $5`,
+            [JSON.stringify(engine.toResult()), nextVersion, engine.state, sagaId, Number(sRow.version)]
+          );
+          if (reviewAction === 'deny') {
+            await client.query(
+              `UPDATE payment_operations
+                  SET status = 'FAILED',
+                      lease_owner = NULL,
+                      lease_expires_at = NULL,
+                      fencing_token = fencing_token + 1,
+                      last_error = 'REVIEW_DENIED',
+                      updated_at = NOW()
+                WHERE saga_id = $1 AND operation_type <> 'REFUND' AND status NOT IN ('SUCCEEDED', 'FAILED', 'MANUAL_REVIEW')`,
+              [sagaId]
+            );
+          }
+        }
+        await client.query('COMMIT');
+        return { ...result, saga: engine.toResult() };
+      } catch (e) {
+        try { await client.query('ROLLBACK'); } catch {}
+        throw e;
+      }
+    } catch (e) {
+      throw mapPgError(e);
+    } finally {
+      client.release();
+    }
   }
 
   async recordWebhookEventAtomic({ eventId, providerPaymentId, eventType, receivedAt, payloadHash, signature }) {
@@ -601,7 +749,7 @@ class OperationCoordinator {
          JOIN sagas s ON s.saga_id = po.saga_id
         WHERE po.status IN ('AUTHORIZED', 'CLAIMED', 'SUBMITTED', 'EXTERNAL_UNKNOWN')
           AND po.attempt_count < po.max_attempts
-          AND COALESCE(s.snapshot->'review'->>'status', 'NONE') NOT IN ('PENDING', 'DENIED')`
+          AND (po.operation_type = 'REFUND' OR COALESCE(s.snapshot->'review'->>'status', 'NONE') NOT IN ('PENDING', 'DENIED'))`
     );
     return Number(res.rows[0]?.n || 0);
   }

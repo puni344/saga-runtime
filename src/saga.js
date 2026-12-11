@@ -194,8 +194,8 @@ class SagaEngine {
   }
 
   commitLedger() {
-    if (this.ledger.entries.some(e => e.kind === 'DEBIT' && e.paymentId === this.paymentId)) {
-      this._log('COMMIT_SKIPPED', { reason: 'debit already recorded for this payment' });
+    if (this.ledger.entries.some(e => e.kind === 'DEBIT')) {
+      this._log('COMMIT_SKIPPED', { reason: 'debit already recorded for this saga' });
       return;
     }
     this.ledger.debit = addMoney(this.ledger.debit, this.amount);

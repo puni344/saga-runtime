@@ -20,6 +20,8 @@ class RecoveryWorker {
     this._running = false;
     this._stopping = false;
     this._inFlight = new Set();
+    this._now = typeof opts.nowFn === 'function' ? opts.nowFn : Date.now;
+    this._rng = typeof opts.rngFn === 'function' ? opts.rngFn : Math.random;
     // Optional deterministic hook for tests (runs after claim, before provider or before finalize)
     this.onBeforeProviderCall = opts.onBeforeProviderCall || null;
     this.onBeforeFinalize = opts.onBeforeFinalize || null;
@@ -27,7 +29,7 @@ class RecoveryWorker {
 
   _computeBackoffMs(attemptCount) {
     const exp = Math.min(this.maxBackoffMs, this.baseBackoffMs * Math.pow(2, Math.max(0, attemptCount - 1)));
-    const jitter = exp * this.jitterFraction * Math.random();
+    const jitter = exp * this.jitterFraction * this._rng();
     return Math.round(exp + jitter);
   }
 
@@ -99,7 +101,7 @@ class RecoveryWorker {
   }
 
   async _processOperation(op) {
-    const startedAt = Date.now();
+    const startedAt = this._now();
     if (this.telemetry) this.telemetry.inc('recovery_attempts_total');
 
     try {
@@ -115,7 +117,22 @@ class RecoveryWorker {
         return { outcome: 'saga_missing' };
       }
 
-      if (saga.review && (saga.review.status === 'PENDING' || saga.review.status === 'DENIED')) {
+      if (op.operationType !== 'REFUND' && saga.review && (saga.review.status === 'PENDING' || saga.review.status === 'DENIED')) {
+        // Check if provider already committed a charge BEFORE denying cleanly so charges never strand.
+        let externalStatus = null;
+        try {
+          const st = await this.rail.getPaymentStatusAsync(op.providerPaymentId || saga.paymentId, op.idempotencyKey);
+          externalStatus = st?.status || null;
+        } catch {}
+        if (saga.review.status === 'DENIED' && externalStatus === 'SUCCEEDED' && typeof this.coordinator.finalizePostCommitDenial === 'function') {
+          await this.coordinator.finalizePostCommitDenial({
+            operationId: op.operationId,
+            fencingToken: op.fencingToken,
+            leaseOwner: this.workerId,
+            sagaId: op.sagaId
+          });
+          return { outcome: 'post_commit_denial_compensated' };
+        }
         await this.coordinator.scheduleRetryOrEscalate({
           operationId: op.operationId,
           fencingToken: op.fencingToken,
@@ -201,7 +218,7 @@ class RecoveryWorker {
       if (this.telemetry) {
         this.telemetry.byCategory.recovery.completed++;
         this.telemetry.byCategory.reconciliation.succeeded++;
-        this.telemetry.recordRecoveryLatency(Date.now() - startedAt);
+        this.telemetry.recordRecoveryLatency(Math.max(0, this._now() - startedAt));
       }
       return { outcome: 'succeeded', paymentId: statusRes.paymentId };
     }
@@ -223,7 +240,7 @@ class RecoveryWorker {
       if (this.telemetry) {
         this.telemetry.byCategory.recovery.completed++;
         this.telemetry.byCategory.reconciliation.refunded++;
-        this.telemetry.recordRecoveryLatency(Date.now() - startedAt);
+        this.telemetry.recordRecoveryLatency(Math.max(0, this._now() - startedAt));
       }
       return { outcome: 'refunded' };
     }
@@ -249,7 +266,7 @@ class RecoveryWorker {
       if (this.telemetry) {
         this.telemetry.byCategory.recovery.completed++;
         this.telemetry.byCategory.reconciliation.failed++;
-        this.telemetry.recordRecoveryLatency(Date.now() - startedAt);
+        this.telemetry.recordRecoveryLatency(Math.max(0, this._now() - startedAt));
       }
       return { outcome: 'failed' };
     }
@@ -303,7 +320,7 @@ class RecoveryWorker {
       if (this.telemetry) {
         this.telemetry.byCategory.recovery.completed++;
         this.telemetry.byCategory.reconciliation.refunded++;
-        this.telemetry.recordRecoveryLatency(Date.now() - startedAt);
+        this.telemetry.recordRecoveryLatency(Math.max(0, this._now() - startedAt));
       }
       return { outcome: 'refunded', refundId: refStatus.refundId };
     }

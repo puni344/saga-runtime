@@ -292,7 +292,7 @@ class PostgresStore {
                 payment.providerPaymentId || payment.paymentId,
                 payment.paymentAttemptId || null,
                 payment.orderId || null,
-                Number(payment.amount),
+                scaledToPgString(parseMoneyScaled(payment.amount)),
                 payment.status,
                 payment.idempotencyKey || null,
                 Boolean(payment.refunded),
