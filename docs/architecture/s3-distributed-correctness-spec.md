@@ -72,7 +72,7 @@ sequenceDiagram
     participant R2 as Replica B (Recovery Worker)
 
     C->>R1: POST /api/attempt (sagaId)
-    R1->>DB: BEGIN; authorize PAYMENT_SUBMIT & CLAIM(fence=1); COMMIT
+    R1->>DB: TX begin, authorize PAYMENT_SUBMIT & CLAIM(fence=1), commit
     R1->>P: submitPaymentAsync(idempotencyKey)
     P-->>P: COMMIT provider_sim.payments (SUCCEEDED)
     Note over R1: SIGKILL / Crash before local finalization!
@@ -80,7 +80,7 @@ sequenceDiagram
     R2->>DB: Claim expired op (fence=2, lease_owner=R2)
     R2->>P: getPaymentStatusAsync(idempotencyKey)
     P-->>R2: SUCCEEDED (same paymentId, zero duplicate charge)
-    R2->>DB: BEGIN; assert sagas.version & fence=2; commitLedger(); COMMIT
+    R2->>DB: TX begin, assert sagas.version & fence=2, commitLedger()
 ```
 
 ### B. Stale Worker Fencing
@@ -109,7 +109,7 @@ sequenceDiagram
     participant P as Provider
 
     C->>R: compensate(sagaId)
-    R->>DB: BEGIN; authorize REFUND op (refundIdempotencyKey) & CLAIM; COMMIT
+    R->>DB: TX begin, authorize REFUND op (refundIdempotencyKey) & CLAIM, commit
     R->>P: refundPaymentAsync(paymentId, refundKey)
     alt Timeout / UNKNOWN
         R->>DB: Mark op EXTERNAL_UNKNOWN, saga EXTERNAL_UNKNOWN

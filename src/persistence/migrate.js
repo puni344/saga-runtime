@@ -54,7 +54,17 @@ async function runMigrations(pool, opts = {}) {
   const migrations = opts.migrations || loadMigrationFiles(migrationsDir);
   return withCheckedOutClient(pool, async (client) => {
     let lockHeld = false;
+    let prevStatementTimeout = null;
     try {
+      // Allow DDL migrations to finish cleanly even if caller pools enforce tight runtime query timeouts.
+      try {
+        const stRes = await client.query('SHOW statement_timeout');
+        const curSt = stRes.rows[0]?.statement_timeout;
+        if (curSt && curSt !== '0') {
+          prevStatementTimeout = curSt;
+          await client.query(`SELECT set_config('statement_timeout', '30000', false)`);
+        }
+      } catch {}
       await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
       lockHeld = true;
 
@@ -107,6 +117,9 @@ async function runMigrations(pool, opts = {}) {
     } finally {
       if (lockHeld) {
         try { await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_LOCK_KEY]); } catch {}
+      }
+      if (prevStatementTimeout !== null) {
+        try { await client.query(`SELECT set_config('statement_timeout', $1, false)`, [prevStatementTimeout]); } catch {}
       }
     }
   }, { rawErrors: true });

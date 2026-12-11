@@ -1,5 +1,7 @@
 # Saga Runtime
 
+[![Saga Runtime CI](https://github.com/puni344/saga-runtime/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/puni344/saga-runtime/actions/workflows/ci.yml)
+
 A fault-tolerant **payment & refund orchestration runtime** demonstrating effectively-once financial state recovery across multiple stateless Node.js replicas, shared PostgreSQL 16 (with a `node:sqlite` reference adapter), hardened API security, and deterministic AI safety gating.
 
 > **Disclaimer (Simulated Provider & Verification Scope):** Financial charges and refunds execute against an independently durable **simulated payment provider** (`provider_sim.*` tables in PostgreSQL / `PaymentRailSimulator` in SQLite), not live banking networks or PCI-certified rails. Benchmarks and chaos suites reflect local Docker Desktop runs; automated SQLite, PG16 distributed/mutation, and Docker supply-chain jobs run in GitHub Actions CI.
@@ -49,14 +51,14 @@ sequenceDiagram
     C->>R1: POST /api/begin (idempotencyKey, amount)
     R1->>DB: INSERT sagas ON CONFLICT DO NOTHING -> CREATED
     C->>R1: POST /api/attempt (sagaId)
-    R1->>DB: BEGIN; authorize PAYMENT_SUBMIT & CLAIM(fence=1); COMMIT
+    R1->>DB: TX begin, authorize PAYMENT_SUBMIT & CLAIM(fence=1), commit
     R1->>P: submitPaymentAsync(idempotencyKey)
     P-->>P: COMMIT provider_sim.payments (SUCCEEDED)
     Note over R1: Replica A killed (SIGKILL) before local commit!
     Note over DB: Lease on fence=1 expires
     R2->>DB: Reclaim via SKIP LOCKED (fence=2)
     R2->>P: getPaymentStatusAsync(idempotencyKey) -> SUCCEEDED
-    R2->>DB: BEGIN; assert version & fence=2; commit DEBIT; COMMIT
+    R2->>DB: TX begin, assert version & fence=2, commit DEBIT
 ```
 
 - **Idempotency & Client Isolation:** Replays with identical amounts return the existing saga idempotently; differing amounts return `conflict: AMOUNT_MISMATCH`. Under enforced auth, keys use collision-free encoding (`cid:<urlenc(clientId)>:<urlenc(idempotencyKey)>`) and cross-tenant saga access returns `403`.
@@ -86,17 +88,17 @@ Full threat model in [`docs/security/threat-model.md`](docs/security/threat-mode
 
 ---
 
-## 7. Verified Verification, Chaos & Benchmark Evidence
+## 7. Verification, Chaos & Benchmark Evidence
 
 | Verification Layer | Result & Scope | Reference |
 |---|---|---|
-| **Full Automated Suite (PG16)** | **448 / 448 passed**, `0` failed (`94.39%` lines, `82.16%` branch) | `npm run coverage` |
+| **Full Automated Suite (PG16)** | **449 / 449 passed**, `0` failed (updated baseline + migration timeout regression; see CI run) | `npm run coverage` |
 | **Targeted PG Mutations** | **26 / 26 killed** in single batch run (`0` survived; targeted suite, not full AST mutation) | `npm run test:mutate` |
-| **Synthetic Domain & PG Campaigns** | Domain: `100k` intents, `10k` random failures, `25k` sequences / `161.8k` transitions (`0` violations); PG16: `2k` persisted intents (`0` violations) | [`s4-campaign-summary.json`](docs/benchmarks/s4-campaign-summary.json) |
-| **k6 Multi-Replica Benchmarks** *(Docker Desktop, `AUTH_MODE=enforced`, `saga_app`, `read_only`)* | Normal `10VU`: **`169 settled/s`** (`336.6 req/s`, `p95=63.3ms`); Refund `25VU`: **`111.4 refunds/s`** (`p95=151ms`); Sustained `60s`: **`155.7 settled/s`** (`9,341` payments); Replay `25VU`: **`1,241.8 req/s`** (`p95=41.3ms`); Retry storm `100VU`: **`1,339.2 req/s`** (`0` deadlocks). `26,501` sagas audited `oracle.ok: true` | [`s4-benchmark-summary.json`](docs/benchmarks/s4-benchmark-summary.json) |
-| **Live Infrastructure Chaos** | `C1` replica `SIGKILL`, `C2` cluster outage, `C3` live PG restart (`0` replica crashes), `C4` webhook storm, `C5` saturation (`31` sagas `oracle.ok: true`, `0` duplicates) | [`s4-chaos-summary.json`](docs/benchmarks/s4-chaos-summary.json) |
-| **600s Extended Soak (S4 baseline)** | `68,806` unique cycles, `0` errors/deadlocks/stuck leases, flat PG connections (`27`–`31`), global oracle `ok: true` | [`s4-soak-summary.json`](docs/benchmarks/s4-soak-summary.json) |
-| **Backup & Restore Drill** | `pg_dump` restored to clean PG16 DB, verified schema `[1,2,3]`, drained pending recovery op, oracle `ok: true` | [`s4-backup-restore-summary.json`](docs/benchmarks/s4-backup-restore-summary.json) |
+| **Synthetic Domain & PG Campaigns** *(historical S4 baseline commit `cb69087`, pre-auth PG16)* | Domain: `100k` intents, `10k` random failures, `25k` sequences / `161.8k` transitions (`0` violations); PG16: `2k` persisted intents (`0` violations) | [`s4-campaign-summary.json`](docs/benchmarks/s4-campaign-summary.json) |
+| **k6 Multi-Replica Benchmarks** *(historical commit `a93e16a`, S5 Docker Desktop `AUTH_MODE=enforced`, `saga_app`, `read_only`)* | Normal `10VU`: **`169 settled/s`** (`336.6 req/s`, `p95=63.3ms`); Refund `25VU`: **`111.4 refunds/s`** (`p95=151ms`); Sustained `60s`: **`155.7 settled/s`** (`9,341` payments); Replay `25VU`: **`1,241.8 req/s`** (`p95=41.3ms`); Retry storm `100VU`: **`1,339.2 req/s`** (`0` deadlocks). `26,501` sagas audited `oracle.ok: true` | [`s4-benchmark-summary.json`](docs/benchmarks/s4-benchmark-summary.json) |
+| **Live Infrastructure Chaos** *(historical commit `a93e16a`, S5 hardened Docker Desktop Compose)* | `C1` replica `SIGKILL`, `C2` cluster outage, `C3` live PG restart (`0` replica crashes), `C4` webhook storm, `C5` saturation (`31` sagas `oracle.ok: true`, `0` duplicates) | [`s4-chaos-summary.json`](docs/benchmarks/s4-chaos-summary.json) |
+| **600s Extended Soak** *(historical S4 baseline commit `cb69087`, pre-auth PG16)* | `68,806` unique cycles, `0` errors/deadlocks/stuck leases, flat PG connections (`27`–`31`), global oracle `ok: true` | [`s4-soak-summary.json`](docs/benchmarks/s4-soak-summary.json) |
+| **Backup & Restore Drill** *(historical commit `a93e16a`, S5 Docker Desktop Compose)* | `pg_dump` restored to clean PG16 DB, verified schema `[1,2,3]`, drained pending recovery op, oracle `ok: true` | [`s4-backup-restore-summary.json`](docs/benchmarks/s4-backup-restore-summary.json) |
 | **Supply Chain Audit** | `npm audit --omit=dev`: **`0` runtime vulns** (`4` moderate dev-only advisories in `c8`) | [`supply-chain-and-audit.md`](docs/security/supply-chain-and-audit.md) |
 
 ---

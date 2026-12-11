@@ -1,6 +1,6 @@
 {
   "name": "saga-runtime",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "private": true,
   "description": "Payment-specific Saga Runtime with AI risk analysis for agentic payment failure recovery",
   "scripts": {

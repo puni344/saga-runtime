@@ -261,15 +261,30 @@ if (!pgUrl) {
 
   test('s3 dist: pool exhaustion, query timeout, DB connection loss, and graceful replica shutdown', async () => {
     const iso = await createIsolatedPgDatabase(pgUrl);
+    const { Pool } = require('pg');
+    const { runMigrations } = require('../src/persistence/migrate');
+    await runMigrations(iso.pool);
+
+    // 1) Pool exhaustion: single-connection store rejects concurrent work once held.
+    // Warm and verify init with realistic connect budget, then exhaust the 1-client pool.
     const tinyPoolStore = new PostgresStore({
       connectionString: iso.connectionString,
       max: 1,
-      connectionTimeoutMillis: 80,
-      statementTimeoutMs: 60
+      connectionTimeoutMillis: 150,
+      statementTimeoutMs: 5000,
+      autoMigrate: false
+    });
+    // 2) Query timeout: tight statement_timeout cancels slow SQL (57014 -> STORE_NOT_READY).
+    const timeoutStore = new PostgresStore({
+      connectionString: iso.connectionString,
+      max: 2,
+      connectionTimeoutMillis: 5000,
+      statementTimeoutMs: 60,
+      autoMigrate: false
     });
     try {
       await tinyPoolStore.init();
-      // Hold the single pool connection while a second query times out on pool acquisition
+      await timeoutStore.init();
       const client = await tinyPoolStore.pool.connect();
       try {
         await assert.rejects(
@@ -279,7 +294,35 @@ if (!pgUrl) {
       } finally {
         client.release();
       }
+
+      await assert.rejects(
+        () => timeoutStore._query('SELECT pg_sleep(0.35)'),
+        err => err.code === PERSISTENCE_ERRORS.STORE_NOT_READY && err.pgCode === '57014'
+      );
+
+      // 3) DB connection loss: backend termination on a checked-out client does not crash
+      // the process, and the pool transparently replaces the dead connection on the next call.
+      const killerPool = new Pool({ connectionString: iso.connectionString, max: 1 });
+      const victimClient = await tinyPoolStore.pool.connect();
+      const clientErrors = [];
+      const onClientErr = (e) => { clientErrors.push(e); };
+      victimClient.on('error', onClientErr);
+      try {
+        const pidRes = await victimClient.query('SELECT pg_backend_pid() AS pid');
+        await killerPool.query('SELECT pg_terminate_backend($1)', [pidRes.rows[0].pid]);
+        await assert.rejects(
+          () => victimClient.query('SELECT 1'),
+          () => true
+        );
+      } finally {
+        victimClient.removeListener('error', onClientErr);
+        try { victimClient.release(true); } catch {}
+        await killerPool.end();
+      }
+      const recovered = await tinyPoolStore.begin('after-conn-loss', 100, 'clean');
+      assert.equal(recovered.duplicate, false);
     } finally {
+      await timeoutStore.close();
       await tinyPoolStore.close();
       await iso.cleanup();
     }
@@ -296,6 +339,30 @@ if (!pgUrl) {
     } finally {
       await stopReplica(rep.child);
       await iso2.cleanup();
+    }
+  });
+
+  test('s3 dist regression: DDL migrations bypass tight runtime statement_timeout without mutating caller timeout', async () => {
+    const isoMig = await createIsolatedPgDatabase(pgUrl);
+    const { Pool } = require('pg');
+    const { runMigrations } = require('../src/persistence/migrate');
+    const tightMigPool = new Pool({
+      connectionString: isoMig.connectionString,
+      max: 1,
+      connectionTimeoutMillis: 5000,
+      statement_timeout: 20
+    });
+    tightMigPool.on('error', () => {});
+    try {
+      const res = await runMigrations(tightMigPool);
+      assert.equal(res.currentVersion, 3);
+      await assert.rejects(
+        () => tightMigPool.query('SELECT pg_sleep(0.25)'),
+        err => err.code === '57014'
+      );
+    } finally {
+      await tightMigPool.end();
+      await isoMig.cleanup();
     }
   });
 }
