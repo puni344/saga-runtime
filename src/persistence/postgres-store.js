@@ -40,6 +40,14 @@ class PostgresStore {
       statement_timeout: Number(cfg.statementTimeoutMs || 5000),
       idle_in_transaction_session_timeout: Number(cfg.idleInTxTimeoutMs || 10000)
     });
+    if (this._ownsPool) {
+      this.pool.on('error', (err) => {
+        if (this.telemetry) {
+          this.telemetry.inc('db_errors_total');
+          this.telemetry.log('warn', 'pg_pool_idle_error', { error: err.message, code: err.code });
+        }
+      });
+    }
   }
 
   _requireReady() {

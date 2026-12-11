@@ -22,6 +22,10 @@ class PostgresProviderRail {
       idleTimeoutMillis: Number(opts.idleTimeoutMillis || 10000),
       statement_timeout: Number(opts.statementTimeoutMs || 5000)
     });
+    if (this._ownsPool) {
+      // Prevent idle socket termination during PostgreSQL restarts from crashing the process.
+      this.pool.on('error', () => {});
+    }
     // Local read-through cache for synchronous inspection helpers only;
     // authoritative provider state always lives in provider_sim.payments.
     this._payments = {};
@@ -89,14 +93,15 @@ class PostgresProviderRail {
     return this._payments[paymentId] || null;
   }
 
-  async submitPaymentAsync(orderId, amount, idempotencyKey) {
+  async submitPaymentAsync(orderId, amount, idempotencyKey, opts = {}) {
+    const failMode = opts.failMode ?? this._failMode;
     const scaledAmount = parseMoneyScaled(amount);
     const numAmount = scaledToNumber(scaledAmount);
     const pgAmount = scaledToPgString(scaledAmount);
     const pid = this._paymentId();
     const attempt = paymentAttemptId();
     let settledStatus;
-    switch (this._failMode) {
+    switch (failMode) {
       case 'crash_after_success': settledStatus = 'SUCCEEDED'; break;
       case 'timeout_after_submit': settledStatus = 'SUCCEEDED'; break;
       case 'external_failure': settledStatus = 'FAILED'; break;
@@ -152,18 +157,19 @@ class PostgresProviderRail {
       return { status: record.status, providerPaymentId: record.paymentId, paymentId: record.paymentId, amount: record.amount, paymentAttemptId: record.paymentAttemptId, duplicate: true };
     }
 
-    if (['crash_after_success', 'timeout_after_submit'].includes(this._failMode)) {
+    if (['crash_after_success', 'timeout_after_submit'].includes(failMode)) {
       return { status: 'UNKNOWN', providerPaymentId: record.paymentId, paymentId: record.paymentId, amount: record.amount, paymentAttemptId: record.paymentAttemptId };
     }
     return { status: record.status, providerPaymentId: record.paymentId, paymentId: record.paymentId, amount: record.amount, paymentAttemptId: record.paymentAttemptId };
   }
 
-  async getPaymentStatusAsync(paymentId, idempotencyKey = null) {
+  async getPaymentStatusAsync(paymentId, idempotencyKey = null, opts = {}) {
+    const failMode = opts.failMode ?? this._failMode;
     const rec = paymentId
       ? await this.getPaymentRecordAsync(paymentId)
       : await this.getPaymentByIdempotencyKeyAsync(idempotencyKey);
     if (!rec) return { status: 'UNKNOWN', paymentId: paymentId || null };
-    if (['crash_after_success', 'timeout_after_submit', 'response_lost_after_success', 'response_lost_after_failure'].includes(this._failMode)) {
+    if (['crash_after_success', 'timeout_after_submit', 'response_lost_after_success', 'response_lost_after_failure'].includes(failMode)) {
       return { status: 'UNKNOWN', paymentId: rec.paymentId };
     }
     return { status: rec.status, paymentId: rec.paymentId, providerPaymentId: rec.providerPaymentId, paymentAttemptId: rec.paymentAttemptId, amount: rec.amount };

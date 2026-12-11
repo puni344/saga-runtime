@@ -43,7 +43,7 @@ const MUTATIONS = [
     file: 'src/persistence/postgres-store.js',
     find: 'ON CONFLICT (idempotency_key) DO NOTHING',
     replace: '/* MUTATED: drop ON CONFLICT (idempotency_key) DO NOTHING */',
-    tests: ['tests/postgres-integration.test.js', 'tests/store-contract.test.js'],
+    tests: ['tests/postgres-integration.test.js', 'tests/store-contract.test.js', 'tests/s4-reliability-and-gates.test.js'],
     desc: 'Remove ON CONFLICT DO NOTHING on sagas.idempotency_key in PostgresStore.begin()'
   },
   {

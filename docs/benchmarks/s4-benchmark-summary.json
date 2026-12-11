@@ -1,0 +1,964 @@
+{
+  "generatedAt": "2026-12-11T04:46:34.510Z",
+  "environment": {
+    "gitCommit": "f4d310030c1ccbf6ea2b3c5f22dc7de7d00dd42f",
+    "nodeVersion": "v24.19.0",
+    "postgresVersion": "16.16",
+    "k6Version": "k6.exe v2.4.0 (commit/dd9395906d, go1.26.11, windows/amd64)",
+    "hostCpu": "12th Gen Intel(R) Core(TM) i5-1235U",
+    "hostCores": 12,
+    "hostTotalRamGb": 15.68,
+    "warmupDuration": "5s",
+    "cooldownBetweenTrialsMs": 800,
+    "seed": 20261211
+  },
+  "groups": [
+    {
+      "name": "normal_10vu",
+      "workload": "normal",
+      "vus": 10,
+      "duration": "8s",
+      "trialCount": 3,
+      "median": {
+        "httpReqRatePerSec": 430.25,
+        "uniqueIntentsPerSec": 216,
+        "settledUniquePaymentsPerSec": 216,
+        "settledUniqueRefundsPerSec": 0,
+        "reconciledOpsPerSec": 0,
+        "p50Ms": 23.56,
+        "p95Ms": 45.65,
+        "p99Ms": 57.57,
+        "maxMs": 114.63
+      },
+      "variability": {
+        "httpReqRateRange": [
+          347.22,
+          436.32
+        ],
+        "p95RangeMs": [
+          44.59,
+          62.11
+        ],
+        "p99RangeMs": [
+          56.15,
+          79.22
+        ]
+      },
+      "totals": {
+        "httpReqs": 9754,
+        "uniqueIntentsCreated": 4877,
+        "settledUniquePayments": 4877,
+        "settledUniqueRefunds": 0,
+        "expectedConflicts409": 0,
+        "unexpectedErrors": 0,
+        "deadlocksObserved": 0,
+        "maxPgConns": 28,
+        "maxLockWaiters": 0
+      },
+      "trials": [
+        {
+          "trial": 1,
+          "durationSec": 8,
+          "httpReqsTotal": 3508,
+          "httpReqRatePerSec": 436.32,
+          "uniqueIntentsCreated": 1754,
+          "uniqueIntentsPerSec": 219.25,
+          "settledUniquePayments": 1754,
+          "settledUniquePaymentsPerSec": 219.25,
+          "settledUniqueRefunds": 0,
+          "settledUniqueRefundsPerSec": 0,
+          "reconciledOpsPerSec": 0,
+          "replayOrOkAttempts": 1754,
+          "expectedConflicts409": 0,
+          "unexpectedErrors": 0,
+          "p50Ms": 22.3,
+          "p95Ms": 44.59,
+          "p99Ms": 57.57,
+          "maxMs": 114.63,
+          "maxPgConns": 28,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 1754,
+          "replicaBHits": 1754
+        },
+        {
+          "trial": 2,
+          "durationSec": 8,
+          "httpReqsTotal": 3456,
+          "httpReqRatePerSec": 430.25,
+          "uniqueIntentsCreated": 1728,
+          "uniqueIntentsPerSec": 216,
+          "settledUniquePayments": 1728,
+          "settledUniquePaymentsPerSec": 216,
+          "settledUniqueRefunds": 0,
+          "settledUniqueRefundsPerSec": 0,
+          "reconciledOpsPerSec": 0,
+          "replayOrOkAttempts": 1728,
+          "expectedConflicts409": 0,
+          "unexpectedErrors": 0,
+          "p50Ms": 23.56,
+          "p95Ms": 45.65,
+          "p99Ms": 56.15,
+          "maxMs": 82.59,
+          "maxPgConns": 26,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 1728,
+          "replicaBHits": 1728
+        },
+        {
+          "trial": 3,
+          "durationSec": 8,
+          "httpReqsTotal": 2790,
+          "httpReqRatePerSec": 347.22,
+          "uniqueIntentsCreated": 1395,
+          "uniqueIntentsPerSec": 174.38,
+          "settledUniquePayments": 1395,
+          "settledUniquePaymentsPerSec": 174.38,
+          "settledUniqueRefunds": 0,
+          "settledUniqueRefundsPerSec": 0,
+          "reconciledOpsPerSec": 0,
+          "replayOrOkAttempts": 1395,
+          "expectedConflicts409": 0,
+          "unexpectedErrors": 0,
+          "p50Ms": 26.45,
+          "p95Ms": 62.11,
+          "p99Ms": 79.22,
+          "maxMs": 147.44,
+          "maxPgConns": 27,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 1395,
+          "replicaBHits": 1395
+        }
+      ]
+    },
+    {
+      "name": "replay_25vu",
+      "workload": "replay",
+      "vus": 25,
+      "duration": "8s",
+      "trialCount": 3,
+      "median": {
+        "httpReqRatePerSec": 1519.89,
+        "uniqueIntentsPerSec": 1.25,
+        "settledUniquePaymentsPerSec": 1.25,
+        "settledUniqueRefundsPerSec": 0,
+        "reconciledOpsPerSec": 0,
+        "p50Ms": 14.73,
+        "p95Ms": 31.49,
+        "p99Ms": 45.45,
+        "maxMs": 157.13
+      },
+      "variability": {
+        "httpReqRateRange": [
+          1475.49,
+          1552.36
+        ],
+        "p95RangeMs": [
+          28.63,
+          31.75
+        ],
+        "p99RangeMs": [
+          44.87,
+          47.69
+        ]
+      },
+      "totals": {
+        "httpReqs": 36502,
+        "uniqueIntentsCreated": 30,
+        "settledUniquePayments": 30,
+        "settledUniqueRefunds": 0,
+        "expectedConflicts409": 176,
+        "unexpectedErrors": 0,
+        "deadlocksObserved": 0,
+        "maxPgConns": 29,
+        "maxLockWaiters": 0
+      },
+      "trials": [
+        {
+          "trial": 1,
+          "durationSec": 8,
+          "httpReqsTotal": 11848,
+          "httpReqRatePerSec": 1475.49,
+          "uniqueIntentsCreated": 10,
+          "uniqueIntentsPerSec": 1.25,
+          "settledUniquePayments": 10,
+          "settledUniquePaymentsPerSec": 1.25,
+          "settledUniqueRefunds": 0,
+          "settledUniqueRefundsPerSec": 0,
+          "reconciledOpsPerSec": 0,
+          "replayOrOkAttempts": 5873,
+          "expectedConflicts409": 51,
+          "unexpectedErrors": 0,
+          "p50Ms": 15.33,
+          "p95Ms": 31.49,
+          "p99Ms": 47.69,
+          "maxMs": 157.13,
+          "maxPgConns": 28,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 5924,
+          "replicaBHits": 5924
+        },
+        {
+          "trial": 2,
+          "durationSec": 8,
+          "httpReqsTotal": 12196,
+          "httpReqRatePerSec": 1519.89,
+          "uniqueIntentsCreated": 10,
+          "uniqueIntentsPerSec": 1.25,
+          "settledUniquePayments": 10,
+          "settledUniquePaymentsPerSec": 1.25,
+          "settledUniqueRefunds": 0,
+          "settledUniqueRefundsPerSec": 0,
+          "reconciledOpsPerSec": 0,
+          "replayOrOkAttempts": 6044,
+          "expectedConflicts409": 54,
+          "unexpectedErrors": 0,
+          "p50Ms": 14.73,
+          "p95Ms": 31.75,
+          "p99Ms": 45.45,
+          "maxMs": 213.6,
+          "maxPgConns": 28,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 6098,
+          "replicaBHits": 6098
+        },
+        {
+          "trial": 3,
+          "durationSec": 8,
+          "httpReqsTotal": 12458,
+          "httpReqRatePerSec": 1552.36,
+          "uniqueIntentsCreated": 10,
+          "uniqueIntentsPerSec": 1.25,
+          "settledUniquePayments": 10,
+          "settledUniquePaymentsPerSec": 1.25,
+          "settledUniqueRefunds": 0,
+          "settledUniqueRefundsPerSec": 0,
+          "reconciledOpsPerSec": 0,
+          "replayOrOkAttempts": 6158,
+          "expectedConflicts409": 71,
+          "unexpectedErrors": 0,
+          "p50Ms": 14.73,
+          "p95Ms": 28.63,
+          "p99Ms": 44.87,
+          "maxMs": 135.68,
+          "maxPgConns": 29,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 6229,
+          "replicaBHits": 6229
+        }
+      ]
+    },
+    {
+      "name": "conflict_25vu",
+      "workload": "conflict",
+      "vus": 25,
+      "duration": "8s",
+      "trialCount": 1,
+      "median": {
+        "httpReqRatePerSec": 1681.6,
+        "uniqueIntentsPerSec": 0.63,
+        "settledUniquePaymentsPerSec": 0,
+        "settledUniqueRefundsPerSec": 0,
+        "reconciledOpsPerSec": 0,
+        "p50Ms": 13.65,
+        "p95Ms": 28.06,
+        "p99Ms": 34.66,
+        "maxMs": 52.69
+      },
+      "variability": {
+        "httpReqRateRange": [
+          1681.6,
+          1681.6
+        ],
+        "p95RangeMs": [
+          28.06,
+          28.06
+        ],
+        "p99RangeMs": [
+          34.66,
+          34.66
+        ]
+      },
+      "totals": {
+        "httpReqs": 13478,
+        "uniqueIntentsCreated": 5,
+        "settledUniquePayments": 0,
+        "settledUniqueRefunds": 0,
+        "expectedConflicts409": 13204,
+        "unexpectedErrors": 0,
+        "deadlocksObserved": 0,
+        "maxPgConns": 25,
+        "maxLockWaiters": 0
+      },
+      "trials": [
+        {
+          "trial": 1,
+          "durationSec": 8,
+          "httpReqsTotal": 13478,
+          "httpReqRatePerSec": 1681.6,
+          "uniqueIntentsCreated": 5,
+          "uniqueIntentsPerSec": 0.63,
+          "settledUniquePayments": 0,
+          "settledUniquePaymentsPerSec": 0,
+          "settledUniqueRefunds": 0,
+          "settledUniqueRefundsPerSec": 0,
+          "reconciledOpsPerSec": 0,
+          "replayOrOkAttempts": 274,
+          "expectedConflicts409": 13204,
+          "unexpectedErrors": 0,
+          "p50Ms": 13.65,
+          "p95Ms": 28.06,
+          "p99Ms": 34.66,
+          "maxMs": 52.69,
+          "maxPgConns": 25,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 6740,
+          "replicaBHits": 6738
+        }
+      ]
+    },
+    {
+      "name": "mixed_50vu",
+      "workload": "mixed",
+      "vus": 50,
+      "duration": "8s",
+      "trialCount": 3,
+      "median": {
+        "httpReqRatePerSec": 420.64,
+        "uniqueIntentsPerSec": 184,
+        "settledUniquePaymentsPerSec": 184,
+        "settledUniqueRefundsPerSec": 0,
+        "reconciledOpsPerSec": 61.38,
+        "p50Ms": 95.29,
+        "p95Ms": 259.71,
+        "p99Ms": 343.56,
+        "maxMs": 432.47
+      },
+      "variability": {
+        "httpReqRateRange": [
+          401.33,
+          438.48
+        ],
+        "p95RangeMs": [
+          255.51,
+          263.13
+        ],
+        "p99RangeMs": [
+          318.59,
+          354.85
+        ]
+      },
+      "totals": {
+        "httpReqs": 10326,
+        "uniqueIntentsCreated": 4425,
+        "settledUniquePayments": 4425,
+        "settledUniqueRefunds": 0,
+        "expectedConflicts409": 0,
+        "unexpectedErrors": 0,
+        "deadlocksObserved": 0,
+        "maxPgConns": 41,
+        "maxLockWaiters": 0
+      },
+      "trials": [
+        {
+          "trial": 1,
+          "durationSec": 8,
+          "httpReqsTotal": 3595,
+          "httpReqRatePerSec": 438.48,
+          "uniqueIntentsCreated": 1541,
+          "uniqueIntentsPerSec": 192.63,
+          "settledUniquePayments": 1541,
+          "settledUniquePaymentsPerSec": 192.63,
+          "settledUniqueRefunds": 0,
+          "settledUniqueRefundsPerSec": 0,
+          "reconciledOpsPerSec": 64.13,
+          "replayOrOkAttempts": 1541,
+          "expectedConflicts409": 0,
+          "unexpectedErrors": 0,
+          "p50Ms": 90.62,
+          "p95Ms": 255.51,
+          "p99Ms": 318.59,
+          "maxMs": 419.47,
+          "maxPgConns": 41,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 1798,
+          "replicaBHits": 1797
+        },
+        {
+          "trial": 2,
+          "durationSec": 8,
+          "httpReqsTotal": 3435,
+          "httpReqRatePerSec": 420.64,
+          "uniqueIntentsCreated": 1472,
+          "uniqueIntentsPerSec": 184,
+          "settledUniquePayments": 1472,
+          "settledUniquePaymentsPerSec": 184,
+          "settledUniqueRefunds": 0,
+          "settledUniqueRefundsPerSec": 0,
+          "reconciledOpsPerSec": 61.38,
+          "replayOrOkAttempts": 1472,
+          "expectedConflicts409": 0,
+          "unexpectedErrors": 0,
+          "p50Ms": 95.29,
+          "p95Ms": 259.71,
+          "p99Ms": 354.85,
+          "maxMs": 580.6,
+          "maxPgConns": 41,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 1718,
+          "replicaBHits": 1717
+        },
+        {
+          "trial": 3,
+          "durationSec": 8,
+          "httpReqsTotal": 3296,
+          "httpReqRatePerSec": 401.33,
+          "uniqueIntentsCreated": 1412,
+          "uniqueIntentsPerSec": 176.5,
+          "settledUniquePayments": 1412,
+          "settledUniquePaymentsPerSec": 176.5,
+          "settledUniqueRefunds": 0,
+          "settledUniqueRefundsPerSec": 0,
+          "reconciledOpsPerSec": 59,
+          "replayOrOkAttempts": 1412,
+          "expectedConflicts409": 0,
+          "unexpectedErrors": 0,
+          "p50Ms": 102.31,
+          "p95Ms": 263.13,
+          "p99Ms": 343.56,
+          "maxMs": 432.47,
+          "maxPgConns": 41,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 1647,
+          "replicaBHits": 1649
+        }
+      ]
+    },
+    {
+      "name": "refund_25vu",
+      "workload": "refund",
+      "vus": 25,
+      "duration": "8s",
+      "trialCount": 3,
+      "median": {
+        "httpReqRatePerSec": 289.74,
+        "uniqueIntentsPerSec": 98.75,
+        "settledUniquePaymentsPerSec": 98.75,
+        "settledUniqueRefundsPerSec": 98.75,
+        "reconciledOpsPerSec": 0,
+        "p50Ms": 86.46,
+        "p95Ms": 165.78,
+        "p99Ms": 223.62,
+        "maxMs": 354.96
+      },
+      "variability": {
+        "httpReqRateRange": [
+          288.7,
+          295.53
+        ],
+        "p95RangeMs": [
+          163.74,
+          181.89
+        ],
+        "p99RangeMs": [
+          195.32,
+          247
+        ]
+      },
+      "totals": {
+        "httpReqs": 7152,
+        "uniqueIntentsCreated": 2384,
+        "settledUniquePayments": 2384,
+        "settledUniqueRefunds": 2384,
+        "expectedConflicts409": 0,
+        "unexpectedErrors": 0,
+        "deadlocksObserved": 0,
+        "maxPgConns": 41,
+        "maxLockWaiters": 0
+      },
+      "trials": [
+        {
+          "trial": 1,
+          "durationSec": 8,
+          "httpReqsTotal": 2370,
+          "httpReqRatePerSec": 289.74,
+          "uniqueIntentsCreated": 790,
+          "uniqueIntentsPerSec": 98.75,
+          "settledUniquePayments": 790,
+          "settledUniquePaymentsPerSec": 98.75,
+          "settledUniqueRefunds": 790,
+          "settledUniqueRefundsPerSec": 98.75,
+          "reconciledOpsPerSec": 0,
+          "replayOrOkAttempts": 790,
+          "expectedConflicts409": 0,
+          "unexpectedErrors": 0,
+          "p50Ms": 90.17,
+          "p95Ms": 165.78,
+          "p99Ms": 195.32,
+          "maxMs": 342.5,
+          "maxPgConns": 41,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 1185,
+          "replicaBHits": 1185
+        },
+        {
+          "trial": 2,
+          "durationSec": 8,
+          "httpReqsTotal": 2349,
+          "httpReqRatePerSec": 288.7,
+          "uniqueIntentsCreated": 783,
+          "uniqueIntentsPerSec": 97.88,
+          "settledUniquePayments": 783,
+          "settledUniquePaymentsPerSec": 97.88,
+          "settledUniqueRefunds": 783,
+          "settledUniqueRefundsPerSec": 97.88,
+          "reconciledOpsPerSec": 0,
+          "replayOrOkAttempts": 783,
+          "expectedConflicts409": 0,
+          "unexpectedErrors": 0,
+          "p50Ms": 84.9,
+          "p95Ms": 181.89,
+          "p99Ms": 247,
+          "maxMs": 354.96,
+          "maxPgConns": 41,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 1174,
+          "replicaBHits": 1175
+        },
+        {
+          "trial": 3,
+          "durationSec": 8,
+          "httpReqsTotal": 2433,
+          "httpReqRatePerSec": 295.53,
+          "uniqueIntentsCreated": 811,
+          "uniqueIntentsPerSec": 101.38,
+          "settledUniquePayments": 811,
+          "settledUniquePaymentsPerSec": 101.38,
+          "settledUniqueRefunds": 811,
+          "settledUniqueRefundsPerSec": 101.38,
+          "reconciledOpsPerSec": 0,
+          "replayOrOkAttempts": 811,
+          "expectedConflicts409": 0,
+          "unexpectedErrors": 0,
+          "p50Ms": 86.46,
+          "p95Ms": 163.74,
+          "p99Ms": 223.62,
+          "maxMs": 382.92,
+          "maxPgConns": 41,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 1217,
+          "replicaBHits": 1216
+        }
+      ]
+    },
+    {
+      "name": "webhook_dup_25vu",
+      "workload": "webhook_dup",
+      "vus": 25,
+      "duration": "8s",
+      "trialCount": 3,
+      "median": {
+        "httpReqRatePerSec": 858.66,
+        "uniqueIntentsPerSec": 0.75,
+        "settledUniquePaymentsPerSec": 0.75,
+        "settledUniqueRefundsPerSec": 0,
+        "reconciledOpsPerSec": 0,
+        "p50Ms": 27.24,
+        "p95Ms": 54.31,
+        "p99Ms": 70.65,
+        "maxMs": 181.54
+      },
+      "variability": {
+        "httpReqRateRange": [
+          820.4,
+          963.56
+        ],
+        "p95RangeMs": [
+          53.86,
+          54.44
+        ],
+        "p99RangeMs": [
+          68.18,
+          70.69
+        ]
+      },
+      "totals": {
+        "httpReqs": 21303,
+        "uniqueIntentsCreated": 18,
+        "settledUniquePayments": 18,
+        "settledUniqueRefunds": 0,
+        "expectedConflicts409": 66,
+        "unexpectedErrors": 0,
+        "deadlocksObserved": 0,
+        "maxPgConns": 33,
+        "maxLockWaiters": 0
+      },
+      "trials": [
+        {
+          "trial": 1,
+          "durationSec": 8,
+          "httpReqsTotal": 7774,
+          "httpReqRatePerSec": 963.56,
+          "uniqueIntentsCreated": 6,
+          "uniqueIntentsPerSec": 0.75,
+          "settledUniquePayments": 6,
+          "settledUniquePaymentsPerSec": 0.75,
+          "settledUniqueRefunds": 0,
+          "settledUniqueRefundsPerSec": 0,
+          "reconciledOpsPerSec": 0,
+          "replayOrOkAttempts": 0,
+          "expectedConflicts409": 20,
+          "unexpectedErrors": 0,
+          "p50Ms": 23.4,
+          "p95Ms": 53.86,
+          "p99Ms": 68.18,
+          "maxMs": 96.17,
+          "maxPgConns": 33,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 3887,
+          "replicaBHits": 3887
+        },
+        {
+          "trial": 2,
+          "durationSec": 8,
+          "httpReqsTotal": 6606,
+          "httpReqRatePerSec": 820.4,
+          "uniqueIntentsCreated": 6,
+          "uniqueIntentsPerSec": 0.75,
+          "settledUniquePayments": 6,
+          "settledUniquePaymentsPerSec": 0.75,
+          "settledUniqueRefunds": 0,
+          "settledUniqueRefundsPerSec": 0,
+          "reconciledOpsPerSec": 0,
+          "replayOrOkAttempts": 0,
+          "expectedConflicts409": 24,
+          "unexpectedErrors": 0,
+          "p50Ms": 28.68,
+          "p95Ms": 54.44,
+          "p99Ms": 70.65,
+          "maxMs": 181.54,
+          "maxPgConns": 31,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 3303,
+          "replicaBHits": 3303
+        },
+        {
+          "trial": 3,
+          "durationSec": 8,
+          "httpReqsTotal": 6923,
+          "httpReqRatePerSec": 858.66,
+          "uniqueIntentsCreated": 6,
+          "uniqueIntentsPerSec": 0.75,
+          "settledUniquePayments": 6,
+          "settledUniquePaymentsPerSec": 0.75,
+          "settledUniqueRefunds": 0,
+          "settledUniqueRefundsPerSec": 0,
+          "reconciledOpsPerSec": 0,
+          "replayOrOkAttempts": 0,
+          "expectedConflicts409": 22,
+          "unexpectedErrors": 0,
+          "p50Ms": 27.24,
+          "p95Ms": 54.31,
+          "p99Ms": 70.69,
+          "maxMs": 217.64,
+          "maxPgConns": 31,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 3462,
+          "replicaBHits": 3461
+        }
+      ]
+    },
+    {
+      "name": "review_gate_10vu",
+      "workload": "review_gate",
+      "vus": 10,
+      "duration": "8s",
+      "trialCount": 1,
+      "median": {
+        "httpReqRatePerSec": 512.89,
+        "uniqueIntentsPerSec": 513.63,
+        "settledUniquePaymentsPerSec": 0,
+        "settledUniqueRefundsPerSec": 0,
+        "reconciledOpsPerSec": 0,
+        "p50Ms": 18.02,
+        "p95Ms": 30.77,
+        "p99Ms": 42.22,
+        "maxMs": 66.35
+      },
+      "variability": {
+        "httpReqRateRange": [
+          512.89,
+          512.89
+        ],
+        "p95RangeMs": [
+          30.77,
+          30.77
+        ],
+        "p99RangeMs": [
+          42.22,
+          42.22
+        ]
+      },
+      "totals": {
+        "httpReqs": 4109,
+        "uniqueIntentsCreated": 4109,
+        "settledUniquePayments": 0,
+        "settledUniqueRefunds": 0,
+        "expectedConflicts409": 0,
+        "unexpectedErrors": 0,
+        "deadlocksObserved": 0,
+        "maxPgConns": 17,
+        "maxLockWaiters": 0
+      },
+      "trials": [
+        {
+          "trial": 1,
+          "durationSec": 8,
+          "httpReqsTotal": 4109,
+          "httpReqRatePerSec": 512.89,
+          "uniqueIntentsCreated": 4109,
+          "uniqueIntentsPerSec": 513.63,
+          "settledUniquePayments": 0,
+          "settledUniquePaymentsPerSec": 0,
+          "settledUniqueRefunds": 0,
+          "settledUniqueRefundsPerSec": 0,
+          "reconciledOpsPerSec": 0,
+          "replayOrOkAttempts": 4109,
+          "expectedConflicts409": 0,
+          "unexpectedErrors": 0,
+          "p50Ms": 18.02,
+          "p95Ms": 30.77,
+          "p99Ms": 42.22,
+          "maxMs": 66.35,
+          "maxPgConns": 17,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 2054,
+          "replicaBHits": 2055
+        }
+      ]
+    },
+    {
+      "name": "retry_storm_100vu",
+      "workload": "retry_storm",
+      "vus": 100,
+      "duration": "8s",
+      "trialCount": 3,
+      "median": {
+        "httpReqRatePerSec": 959.11,
+        "uniqueIntentsPerSec": 0.5,
+        "settledUniquePaymentsPerSec": 0.5,
+        "settledUniqueRefundsPerSec": 0,
+        "reconciledOpsPerSec": 0,
+        "p50Ms": 91.01,
+        "p95Ms": 220.77,
+        "p99Ms": 251.89,
+        "maxMs": 343.39
+      },
+      "variability": {
+        "httpReqRateRange": [
+          948.69,
+          1039.23
+        ],
+        "p95RangeMs": [
+          170.64,
+          232.73
+        ],
+        "p99RangeMs": [
+          198.35,
+          303.9
+        ]
+      },
+      "totals": {
+        "httpReqs": 24078,
+        "uniqueIntentsCreated": 12,
+        "settledUniquePayments": 12,
+        "settledUniqueRefunds": 0,
+        "expectedConflicts409": 137,
+        "unexpectedErrors": 0,
+        "deadlocksObserved": 0,
+        "maxPgConns": 29,
+        "maxLockWaiters": 0
+      },
+      "trials": [
+        {
+          "trial": 1,
+          "durationSec": 8,
+          "httpReqsTotal": 8504,
+          "httpReqRatePerSec": 1039.23,
+          "uniqueIntentsCreated": 4,
+          "uniqueIntentsPerSec": 0.5,
+          "settledUniquePayments": 4,
+          "settledUniquePaymentsPerSec": 0.5,
+          "settledUniqueRefunds": 0,
+          "settledUniqueRefundsPerSec": 0,
+          "reconciledOpsPerSec": 0,
+          "replayOrOkAttempts": 4171,
+          "expectedConflicts409": 81,
+          "unexpectedErrors": 0,
+          "p50Ms": 92.41,
+          "p95Ms": 170.64,
+          "p99Ms": 198.35,
+          "maxMs": 343.39,
+          "maxPgConns": 29,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 4252,
+          "replicaBHits": 4252
+        },
+        {
+          "trial": 2,
+          "durationSec": 8,
+          "httpReqsTotal": 7808,
+          "httpReqRatePerSec": 959.11,
+          "uniqueIntentsCreated": 4,
+          "uniqueIntentsPerSec": 0.5,
+          "settledUniquePayments": 4,
+          "settledUniquePaymentsPerSec": 0.5,
+          "settledUniqueRefunds": 0,
+          "settledUniqueRefundsPerSec": 0,
+          "reconciledOpsPerSec": 0,
+          "replayOrOkAttempts": 3867,
+          "expectedConflicts409": 37,
+          "unexpectedErrors": 0,
+          "p50Ms": 91.01,
+          "p95Ms": 232.73,
+          "p99Ms": 303.9,
+          "maxMs": 386.47,
+          "maxPgConns": 29,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 3904,
+          "replicaBHits": 3904
+        },
+        {
+          "trial": 3,
+          "durationSec": 8,
+          "httpReqsTotal": 7766,
+          "httpReqRatePerSec": 948.69,
+          "uniqueIntentsCreated": 4,
+          "uniqueIntentsPerSec": 0.5,
+          "settledUniquePayments": 4,
+          "settledUniquePaymentsPerSec": 0.5,
+          "settledUniqueRefunds": 0,
+          "settledUniqueRefundsPerSec": 0,
+          "reconciledOpsPerSec": 0,
+          "replayOrOkAttempts": 3864,
+          "expectedConflicts409": 19,
+          "unexpectedErrors": 0,
+          "p50Ms": 82.74,
+          "p95Ms": 220.77,
+          "p99Ms": 251.89,
+          "maxMs": 322.18,
+          "maxPgConns": 28,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 3883,
+          "replicaBHits": 3883
+        }
+      ]
+    },
+    {
+      "name": "sustained_normal_25vu_60s",
+      "workload": "normal",
+      "vus": 25,
+      "duration": "60s",
+      "trialCount": 1,
+      "median": {
+        "httpReqRatePerSec": 356.84,
+        "uniqueIntentsPerSec": 178.68,
+        "settledUniquePaymentsPerSec": 178.68,
+        "settledUniqueRefundsPerSec": 0,
+        "reconciledOpsPerSec": 0,
+        "p50Ms": 59.76,
+        "p95Ms": 156.85,
+        "p99Ms": 203.76,
+        "maxMs": 328.79
+      },
+      "variability": {
+        "httpReqRateRange": [
+          356.84,
+          356.84
+        ],
+        "p95RangeMs": [
+          156.85,
+          156.85
+        ],
+        "p99RangeMs": [
+          203.76,
+          203.76
+        ]
+      },
+      "totals": {
+        "httpReqs": 21442,
+        "uniqueIntentsCreated": 10721,
+        "settledUniquePayments": 10721,
+        "settledUniqueRefunds": 0,
+        "expectedConflicts409": 0,
+        "unexpectedErrors": 0,
+        "deadlocksObserved": 0,
+        "maxPgConns": 41,
+        "maxLockWaiters": 0
+      },
+      "trials": [
+        {
+          "trial": 1,
+          "durationSec": 60,
+          "httpReqsTotal": 21442,
+          "httpReqRatePerSec": 356.84,
+          "uniqueIntentsCreated": 10721,
+          "uniqueIntentsPerSec": 178.68,
+          "settledUniquePayments": 10721,
+          "settledUniquePaymentsPerSec": 178.68,
+          "settledUniqueRefunds": 0,
+          "settledUniqueRefundsPerSec": 0,
+          "reconciledOpsPerSec": 0,
+          "replayOrOkAttempts": 10721,
+          "expectedConflicts409": 0,
+          "unexpectedErrors": 0,
+          "p50Ms": 59.76,
+          "p95Ms": 156.85,
+          "p99Ms": 203.76,
+          "maxMs": 328.79,
+          "maxPgConns": 41,
+          "maxLockWaiters": 0,
+          "deadlocksObserved": 0,
+          "replicaAHits": 10721,
+          "replicaBHits": 10721
+        }
+      ]
+    }
+  ],
+  "dockerStats": [
+    "saga-runtime-nginx-1\t0.00%\t7.93MiB / 64MiB",
+    "saga-runtime-replica-a-1\t0.65%\t41.66MiB / 256MiB",
+    "saga-runtime-replica-b-1\t0.68%\t43.05MiB / 256MiB",
+    "saga-runtime-postgres-1\t2.65%\t237MiB / 512MiB",
+    "saga-pg-test\t0.00%\t90.12MiB / 3.827GiB"
+  ],
+  "globalDbOracle": {
+    "ok": true,
+    "totalSagas": 27522,
+    "failureCount": 0,
+    "duplicateProviderChargeKeys": 0,
+    "duplicateProviderRefundKeys": 0,
+    "duplicateSagaKeys": 0,
+    "orphanOperations": 0,
+    "orphanProviderPayments": 0
+  }
+}

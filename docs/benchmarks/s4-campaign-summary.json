@@ -1,0 +1,33 @@
+{
+  "generatedAt": "2026-12-11T04:56:43.022Z",
+  "durationMs": 29739,
+  "domainAndPropertyCampaign": {
+    "uniqueSimulatedIntents": 100000,
+    "settledSucceeded": 77220,
+    "settledRefunded": 14248,
+    "settledFailed": 8532,
+    "intentFailures": 0,
+    "randomizedFailureScenarios": 10000,
+    "randomFailureViolations": 0,
+    "generatedModelSequences": 25000,
+    "generatedOperationTransitions": 161822,
+    "modelViolations": 0,
+    "seeds": {
+      "intents": 2026121101,
+      "failures": 2026121102,
+      "model": 2026121103
+    }
+  },
+  "postgresPersistedCampaign": {
+    "skipped": false,
+    "persistedUniqueIntents": 2000,
+    "persistedRefundAttempts": 153,
+    "unexpectedErrors": 0,
+    "oracleOk": true,
+    "oracleFailureCount": 0,
+    "duplicateProviderCharges": 0,
+    "duplicateSagaKeys": 0,
+    "orphanOperations": 0,
+    "orphanProviderPayments": 0
+  }
+}

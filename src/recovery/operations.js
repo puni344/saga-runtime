@@ -808,16 +808,14 @@ class OperationCoordinator {
 
     const orderId = snap.orderId || (await this.rail.createOrderAsync(snap.amount)).orderId;
     const failMode = this._failModeFor(snap.scenario, snap.faultPoint);
-    const origFailMode = this.rail._failMode;
-    if (failMode !== 'none') this.rail._failMode = failMode;
-    let submitRes;
-    try {
-      if (this.telemetry) this.telemetry.inc('provider_submissions_total');
-      submitRes = await this.rail.submitPaymentAsync(orderId, snap.amount, op.idempotencyKey);
-      if (submitRes.duplicate && this.telemetry) this.telemetry.inc('provider_deduplications_total');
-    } finally {
-      if (failMode !== 'none') this.rail._failMode = origFailMode;
-    }
+    if (this.telemetry) this.telemetry.inc('provider_submissions_total');
+    const submitRes = await this.rail.submitPaymentAsync(
+      orderId,
+      snap.amount,
+      op.idempotencyKey,
+      failMode !== 'none' ? { failMode } : {}
+    );
+    if (submitRes.duplicate && this.telemetry) this.telemetry.inc('provider_deduplications_total');
 
     if (process.env.SAGA_DEBUG_PHASES === '1') {
       process.stdout.write(`PHASE:AFTER_PROVIDER_COMMIT:${sagaId}:${op.operationId}\n`);

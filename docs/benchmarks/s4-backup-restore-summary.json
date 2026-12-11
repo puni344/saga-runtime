@@ -1,0 +1,16 @@
+{
+  "generatedAt": "2026-12-11T05:07:40.525Z",
+  "sourceDb": "saga_test_776e6da6b211",
+  "restoredDb": "saga_test_867e5c060aa1",
+  "dumpBytes": 21174,
+  "schemaVersionOk": true,
+  "appliedMigrations": [
+    1,
+    2,
+    3
+  ],
+  "recoveredPendingCount": 1,
+  "restoredOracleOk": true,
+  "restoredTotalSagas": 3,
+  "externalProviderConsistencyNote": "Backup restores provider_sim alongside public.* in this local simulator; in production with external third-party PSPs, restoring an older app DB snapshot cannot undo post-backup PSP settlements and requires forward PSP reconciliation."
+}

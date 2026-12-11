@@ -53,7 +53,7 @@ jobs:
       - name: Run full test & coverage suite against PostgreSQL 16
         run: npm run coverage
       - name: Verify zero skipped Postgres suites in CI
-        run: node --test tests/store-contract.test.js tests/postgres-migrations.test.js tests/postgres-integration.test.js tests/s3-recovery-and-concurrency.test.js tests/s3-distributed-concurrency.test.js
+        run: node --test tests/store-contract.test.js tests/postgres-migrations.test.js tests/postgres-integration.test.js tests/s3-recovery-and-concurrency.test.js tests/s3-distributed-concurrency.test.js tests/s31-verification-hardening.test.js tests/s4-chaos-and-crash.test.js tests/s4-reliability-and-gates.test.js
 
   docker-and-supply-chain:
     name: Docker Build & Dependency Audit

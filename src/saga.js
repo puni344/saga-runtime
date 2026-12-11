@@ -185,11 +185,12 @@ class SagaEngine {
     this._recordSubmitOutcome(result);
   }
 
-  async submitPaymentAsync() {
+  async submitPaymentAsync(opts = {}) {
     this._transition('PROCESSING', 'submit external payment');
+    const failOpt = opts.failMode ? { failMode: opts.failMode } : undefined;
     const result = typeof this.rail.submitPaymentAsync === 'function'
-      ? await this.rail.submitPaymentAsync(this.orderId, this.amount, this.idempotencyKey)
-      : this.rail.submitPayment(this.orderId, this.amount, this.idempotencyKey);
+      ? await this.rail.submitPaymentAsync(this.orderId, this.amount, this.idempotencyKey, failOpt)
+      : this.rail.submitPayment(this.orderId, this.amount, this.idempotencyKey, failOpt);
     this._recordSubmitOutcome(result);
   }
 
@@ -519,13 +520,7 @@ class SagaEngine {
     }
     if (this.state === 'AUTHORIZED') {
       const fm = _failModeFor(this.scenario, this.faultPoint);
-      const origFm = this.rail._failMode;
-      if (fm !== 'none') this.rail._failMode = fm;
-      try {
-        await this.submitPaymentAsync();
-      } finally {
-        if (fm !== 'none') this.rail._failMode = origFm;
-      }
+      await this.submitPaymentAsync(fm !== 'none' ? { failMode: fm } : {});
       if (this.faultPoint === 'after_submit_before_ack') this._log('FAULT_AFTER_SUBMIT_BEFORE_ACK_SIMULATED', { point: this.faultPoint });
       if (this.state === 'PROCESSING' && this.external.status === 'SUCCEEDED') {
         if (this.faultPoint === 'after_ack_before_local_commit' && !this.faultSimulated) {
