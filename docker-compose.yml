@@ -30,8 +30,8 @@ services:
       RECOVERY_WORKER_ENABLED: "true"
       RECOVERY_INTERVAL_MS: ${RECOVERY_INTERVAL_MS:-250}
       RECOVERY_LEASE_MS: ${RECOVERY_LEASE_MS:-2000}
-      PG_POOL_MAX: "8"
-      PG_PROVIDER_POOL_MAX: "4"
+      PG_POOL_MAX: "12"
+      PG_PROVIDER_POOL_MAX: "8"
       SHUTDOWN_DEADLINE_MS: "2500"
     depends_on:
       postgres:
@@ -53,8 +53,8 @@ services:
       RECOVERY_WORKER_ENABLED: "true"
       RECOVERY_INTERVAL_MS: ${RECOVERY_INTERVAL_MS:-250}
       RECOVERY_LEASE_MS: ${RECOVERY_LEASE_MS:-2000}
-      PG_POOL_MAX: "8"
-      PG_PROVIDER_POOL_MAX: "4"
+      PG_POOL_MAX: "12"
+      PG_PROVIDER_POOL_MAX: "8"
       SHUTDOWN_DEADLINE_MS: "2500"
     depends_on:
       postgres:

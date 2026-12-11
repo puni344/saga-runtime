@@ -102,6 +102,35 @@ class PostgresStore {
       throw createPersistenceError(PERSISTENCE_ERRORS.IDEMPOTENCY_KEY_REQUIRED, 'IDEMPOTENCY_KEY_REQUIRED: idempotencyKey must be a non-empty string');
     }
 
+    // Fast authoritative index lookup on idempotency_key before allocating a SagaEngine/snapshot.
+    // Preserves PostgreSQL read-your-writes consistency without in-memory caching; concurrent first
+    // writers fall through to atomic INSERT ... ON CONFLICT DO NOTHING below.
+    try {
+      const pre = await this.pool.query(
+        'SELECT saga_id, payment_intent_id, amount_minor, state FROM sagas WHERE idempotency_key = $1',
+        [idempotencyKey]
+      );
+      if (pre.rows.length > 0) {
+        const row = pre.rows[0];
+        // Validate positive monetary format even on replay so invalid caller amounts still fail cleanly.
+        let mismatch = false;
+        try {
+          mismatch = !moneyEquals(row.amount_minor, amount);
+        } catch {
+          mismatch = true;
+        }
+        return {
+          duplicate: true,
+          sagaId: row.saga_id,
+          paymentIntentId: row.payment_intent_id || row.saga_id,
+          state: row.state,
+          conflict: mismatch ? 'AMOUNT_MISMATCH' : null
+        };
+      }
+    } catch (e) {
+      throw mapPgError(e);
+    }
+
     const engine = new SagaEngine({
       store: this,
       amount,
@@ -426,15 +455,21 @@ class PostgresStore {
 
   async findSagaByProviderPaymentId(providerPaymentId) {
     if (!providerPaymentId) return null;
-    const res = await this._query(
+    // Fast path: uses partial B-tree index idx_sagas_provider_payment_id (O(log N) Index Scan).
+    const fast = await this._query(
+      'SELECT saga_id FROM sagas WHERE provider_payment_id = $1 LIMIT 1',
+      [providerPaymentId]
+    );
+    if (fast.rows.length > 0) return fast.rows[0].saga_id;
+    // Legacy fallback for rows written before relational provider_payment_id backfill.
+    const fallback = await this._query(
       `SELECT saga_id FROM sagas
-        WHERE provider_payment_id = $1
-           OR snapshot->>'paymentId' = $1
+        WHERE snapshot->>'paymentId' = $1
            OR snapshot->>'providerPaymentId' = $1
         LIMIT 1`,
       [providerPaymentId]
     );
-    return res.rows[0]?.saga_id || null;
+    return fallback.rows[0]?.saga_id || null;
   }
 
   async healthCheck() {
