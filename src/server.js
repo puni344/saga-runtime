@@ -8,9 +8,10 @@ const { MockRiskAnalyzer, LLMRiskAnalyzer } = require('./ai/risk-analyzer');
 const { validateAndEvaluatePolicy } = require('./ai/policy');
 const { evaluate } = require('./ai/evaluate');
 const { getDevSet, getHeldOutSet, getFinalTestSet } = require('./ai/eval-dataset');
-const { verify: verifyWebhookSignature, verifyTimestamp, validateWebhookPayload } = require('./webhook');
+const { verify: verifyWebhookSignature, verifyTimestamped, verifyTimestamp, validateWebhookPayload } = require('./webhook');
 const {
   SCOPES,
+  scopeIdempotencyKey,
   scrubSensitiveString,
   sanitizeCorrelationId,
   resolveSecurityConfig,
@@ -359,7 +360,7 @@ const server = http.createServer({
       }
 
       const clientScoped = secConfig.enforced && principal.clientId && typeof idempotencyKey === 'string' && idempotencyKey.trim();
-      const effectiveKey = clientScoped ? `${principal.clientId}::${idempotencyKey}` : idempotencyKey;
+      const effectiveKey = clientScoped ? scopeIdempotencyKey(principal.clientId, idempotencyKey) : idempotencyKey;
       const metadata = clientScoped ? { clientId: principal.clientId } : (principal.clientId ? { clientId: principal.clientId } : {});
       const result = adapter.operations
         ? await adapter.begin(effectiveKey, amount, scCheck.scenario, metadata)
@@ -539,7 +540,7 @@ const server = http.createServer({
       }
       const decision = validateAndEvaluatePolicy(aiResult, { instruction, amount: numAmount });
       const rawKey = 'ai_' + Date.now().toString(36) + '_' + crypto.randomBytes(4).toString('hex');
-      const idempotencyKey = (secConfig.enforced && principal.clientId) ? `${principal.clientId}::${rawKey}` : rawKey;
+      const idempotencyKey = (secConfig.enforced && principal.clientId) ? scopeIdempotencyKey(principal.clientId, rawKey) : rawKey;
       if (decision.decision === 'BLOCK') return send(req, res, 200, { ai: aiResult, policy: decision, saga: null }, 'application/json; charset=utf-8', extraHeaders);
       const review = decision.reviewRequired ? {
         status: 'PENDING', source: 'RISK_CLASSIFIER', flag: decision.riskFlag || 'VERIFICATION_REQUIRED',
@@ -559,6 +560,11 @@ const server = http.createServer({
       const engine = await adapter.load(result.sagaId);
       if (decision.decision === 'REVIEW') {
         return send(req, res, 200, { ai: aiResult, policy: decision, saga: engine.toResult() }, 'application/json; charset=utf-8', extraHeaders);
+      }
+      if (adapter.operations) {
+        const claimOwner = `${telemetry.replicaId}:${crypto.randomBytes(6).toString('hex')}`;
+        const sagaResult = await adapter.operations.executeHttpAttempt(result.sagaId, claimOwner);
+        return send(req, res, 200, { ai: aiResult, policy: decision, saga: sagaResult }, 'application/json; charset=utf-8', extraHeaders);
       }
       const sagaResult = await adapter.withLock(result.sagaId, () => engine.attempt());
       return send(req, res, 200, { ai: aiResult, policy: decision, saga: sagaResult }, 'application/json; charset=utf-8', extraHeaders);
@@ -609,17 +615,26 @@ const server = http.createServer({
       const raw = await rawBody(req, secConfig.webhookMaxBodyBytes);
       const secret = getWebhookSecrets();
       if (!secret) return send(req, res, 503, { error: 'WEBHOOK_SECRET_NOT_CONFIGURED' }, 'application/json; charset=utf-8', extraHeaders);
-      if (!verifyWebhookSignature(secret, raw, req.headers['x-webhook-signature'])) {
+      const sigHeader = req.headers['x-webhook-signature'];
+      const tsHeader = req.headers['x-webhook-timestamp'];
+      const matchedTimestampedSig = tsHeader !== undefined && verifyTimestamped(secret, raw, sigHeader, tsHeader);
+      const matchedRawSig = !matchedTimestampedSig && verifyWebhookSignature(secret, raw, sigHeader);
+      if (!matchedTimestampedSig && !matchedRawSig) {
         return send(req, res, 401, { error: 'INVALID_WEBHOOK_SIGNATURE' }, 'application/json; charset=utf-8', extraHeaders);
       }
       assertJsonContentType(req);
       let payload;
       try { payload = JSON.parse(raw.toString('utf8')); } catch { return send(req, res, 400, { error: 'INVALID_JSON' }, 'application/json; charset=utf-8', extraHeaders); }
-      const tsHeader = req.headers['x-webhook-timestamp'] !== undefined ? req.headers['x-webhook-timestamp'] : payload?.timestamp;
-      if (secConfig.webhookMaxSkewSeconds > 0 && (secConfig.webhookRequireTimestamp || tsHeader !== undefined)) {
-        const tsCheck = verifyTimestamp(tsHeader, secConfig.webhookMaxSkewSeconds);
-        if (!tsCheck.ok) {
-          return send(req, res, 401, { error: tsCheck.error }, 'application/json; charset=utf-8', extraHeaders);
+      const effectiveTs = matchedTimestampedSig ? tsHeader : payload?.timestamp;
+      if (secConfig.webhookMaxSkewSeconds > 0) {
+        if (tsHeader !== undefined && !matchedTimestampedSig && String(payload?.timestamp ?? '').trim() !== String(tsHeader).trim()) {
+          return send(req, res, 401, { error: 'WEBHOOK_TIMESTAMP_UNAUTHENTICATED' }, 'application/json; charset=utf-8', extraHeaders);
+        }
+        if (secConfig.webhookRequireTimestamp || tsHeader !== undefined || payload?.timestamp !== undefined) {
+          const tsCheck = verifyTimestamp(effectiveTs, secConfig.webhookMaxSkewSeconds);
+          if (!tsCheck.ok) {
+            return send(req, res, 401, { error: tsCheck.error }, 'application/json; charset=utf-8', extraHeaders);
+          }
         }
       }
       const payloadCheck = validateWebhookPayload(payload);

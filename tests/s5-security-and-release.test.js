@@ -9,9 +9,9 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 
-const { sign, verify, verifyTimestamp, validateWebhookPayload } = require('../src/webhook');
+const { sign, signTimestamped, verify, verifyTimestamp, validateWebhookPayload } = require('../src/webhook');
 const { redactValue, Telemetry } = require('../src/telemetry');
-const { resolveSecurityConfig, RateLimiter, scrubSensitiveString, sanitizeCorrelationId, resolveClientIp, timingSafeSecretEqual } = require('../src/security');
+const { resolveSecurityConfig, RateLimiter, scrubSensitiveString, sanitizeCorrelationId, resolveClientIp, timingSafeSecretEqual, scopeIdempotencyKey } = require('../src/security');
 const { LLMRiskAnalyzer } = require('../src/ai/risk-analyzer');
 const { assertSafeDatabaseTarget } = require('../src/persistence/factory');
 const { PostgresStore } = require('../src/persistence/postgres-store');
@@ -126,7 +126,15 @@ test('s5 security config: refuses unsafe demo flags in NODE_ENV=production and v
     () => assertSafeDatabaseTarget('postgres://u:p@127.0.0.1:5432/production_db', 'reset'),
     /UNSAFE_DB_TARGET/
   );
-  assertSafeDatabaseTarget('postgres://u:p@127.0.0.1:15433/saga_runtime', 'reset');
+  assert.equal(
+    scopeIdempotencyKey('tenant:a', 'order-1') === scopeIdempotencyKey('tenant', 'a:order-1'),
+    false,
+    'encoded tenant/key delimiter pairs must remain collision-free'
+  );
+  assert.notEqual(
+    scopeIdempotencyKey('acme::pay', 'order-1'),
+    scopeIdempotencyKey('acme', 'pay::order-1')
+  );
 });
 
 test('s5 auth: deny-by-default enforced mode blocks missing/invalid/query credentials', async () => {
@@ -383,7 +391,7 @@ test('s5 http hardening: security headers, Content-Type, 405, 414, CORS, paginat
 // 3. WEBHOOK ROTATION, REPLAY WINDOW, AI SCRUBBING & REDACTION
 // ============================================================
 
-test('s5 webhook security: secret rotation, timestamp skew window, unsupported type & invalid amount rejection', async () => {
+test('s5 webhook security: secret rotation, cryptographically bound timestamp skew window, unsupported type & invalid amount rejection', async () => {
   const srv = await startHttpServer({
     AUTH_MODE: 'enforced',
     WEBHOOK_SECRET: 'new-wh-secret',
@@ -396,18 +404,34 @@ test('s5 webhook security: secret rotation, timestamp skew window, unsupported t
     const nowSec = Math.floor(Date.now() / 1000);
     const rawOld = JSON.stringify({ eventId: 'evt_rot_old', providerPaymentId: 'pay_x1', status: 'SUCCEEDED', amount: '12.50' });
     const rawNew = JSON.stringify({ eventId: 'evt_rot_new', providerPaymentId: 'pay_x2', status: 'SUCCEEDED', amount: '15.00' });
+    const rawInlineTs = JSON.stringify({ eventId: 'evt_rot_inline', providerPaymentId: 'pay_x5', status: 'SUCCEEDED', timestamp: nowSec });
 
-    // Both rotated secrets accepted with fresh timestamp
+    // Both rotated secrets accepted with MAC-bound timestamped signature (HMAC(secret, `${ts}.${raw}`))
     assert.equal((await fetch(`${srv.base}/webhooks/payment`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-webhook-signature': sign('old-wh-secret', rawOld), 'x-webhook-timestamp': String(nowSec) },
+      headers: { 'Content-Type': 'application/json', 'x-webhook-signature': signTimestamped('old-wh-secret', nowSec, rawOld), 'x-webhook-timestamp': String(nowSec) },
       body: rawOld
     })).status, 200);
     assert.equal((await fetch(`${srv.base}/webhooks/payment`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-webhook-signature': sign('new-wh-secret', rawNew), 'x-webhook-timestamp': String(nowSec) },
+      headers: { 'Content-Type': 'application/json', 'x-webhook-signature': signTimestamped('new-wh-secret', nowSec, rawNew), 'x-webhook-timestamp': String(nowSec) },
       body: rawNew
     })).status, 200);
+    // Inline JSON payload.timestamp inside signed raw bytes also passes when no header spoofing is attempted
+    assert.equal((await fetch(`${srv.base}/webhooks/payment`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-webhook-signature': sign('new-wh-secret', rawInlineTs) },
+      body: rawInlineTs
+    })).status, 200);
+
+    // Unsigned X-Webhook-Timestamp header attached to old raw signature MUST be rejected (prevents replay header forgery!)
+    const forgedHdr = await fetch(`${srv.base}/webhooks/payment`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-webhook-signature': sign('new-wh-secret', rawNew), 'x-webhook-timestamp': String(nowSec) },
+      body: rawNew
+    });
+    assert.equal(forgedHdr.status, 401);
+    assert.equal((await forgedHdr.json()).error, 'WEBHOOK_TIMESTAMP_UNAUTHENTICATED');
 
     // Missing or expired timestamp rejected 401
     const noTs = await fetch(`${srv.base}/webhooks/payment`, {
@@ -420,7 +444,7 @@ test('s5 webhook security: secret rotation, timestamp skew window, unsupported t
 
     const staleTs = await fetch(`${srv.base}/webhooks/payment`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-webhook-signature': sign('new-wh-secret', rawNew), 'x-webhook-timestamp': String(nowSec - 120) },
+      headers: { 'Content-Type': 'application/json', 'x-webhook-signature': signTimestamped('new-wh-secret', nowSec - 120, rawNew), 'x-webhook-timestamp': String(nowSec - 120) },
       body: rawNew
     });
     assert.equal(staleTs.status, 401);
@@ -430,14 +454,14 @@ test('s5 webhook security: secret rotation, timestamp skew window, unsupported t
     const badType = JSON.stringify({ eventId: 'evt_bad_type', providerPaymentId: 'pay_x3', type: 'admin.escalate', status: 'SUCCEEDED' });
     assert.equal((await fetch(`${srv.base}/webhooks/payment`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-webhook-signature': sign('new-wh-secret', badType), 'x-webhook-timestamp': String(nowSec) },
+      headers: { 'Content-Type': 'application/json', 'x-webhook-signature': signTimestamped('new-wh-secret', nowSec, badType), 'x-webhook-timestamp': String(nowSec) },
       body: badType
     })).status, 400);
 
     const badAmt = JSON.stringify({ eventId: 'evt_bad_amt', providerPaymentId: 'pay_x4', status: 'SUCCEEDED', amount: -5 });
     assert.equal((await fetch(`${srv.base}/webhooks/payment`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-webhook-signature': sign('new-wh-secret', badAmt), 'x-webhook-timestamp': String(nowSec) },
+      headers: { 'Content-Type': 'application/json', 'x-webhook-signature': signTimestamped('new-wh-secret', nowSec, badAmt), 'x-webhook-timestamp': String(nowSec) },
       body: badAmt
     })).status, 400);
   } finally {

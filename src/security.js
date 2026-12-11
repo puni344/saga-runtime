@@ -57,6 +57,10 @@ function timingSafeSecretEqual(a, b) {
   return crypto.timingSafeEqual(da, db);
 }
 
+function scopeIdempotencyKey(clientId, rawKey) {
+  return `cid:${encodeURIComponent(String(clientId))}:${encodeURIComponent(String(rawKey))}`;
+}
+
 function scrubSensitiveString(str) {
   return String(str || '')
     .replace(/(postgres(?:ql)?:\/\/[^:\s]+:)[^@\s]+(@)/gi, '$1[REDACTED]$2')
@@ -389,6 +393,7 @@ module.exports = {
   ROLE_DEFAULT_SCOPES,
   sha256Digest,
   timingSafeSecretEqual,
+  scopeIdempotencyKey,
   scrubSensitiveString,
   sanitizeCorrelationId,
   resolveSecurityConfig,

@@ -28,6 +28,23 @@ function sign(secret, rawBody) {
   return crypto.createHmac('sha256', active).update(rawBody).digest('hex');
 }
 
+function _timestampedPayload(timestamp, rawBody) {
+  const prefix = Buffer.from(`${String(timestamp).trim()}.`, 'utf8');
+  const bodyBuf = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(String(rawBody || ''), 'utf8');
+  return Buffer.concat([prefix, bodyBuf]);
+}
+
+function signTimestamped(secret, timestamp, rawBody) {
+  return sign(secret, _timestampedPayload(timestamp, rawBody));
+}
+
+function verifyTimestamped(secretOrList, rawBody, signature, timestamp) {
+  if (timestamp === undefined || timestamp === null || String(timestamp).trim() === '') {
+    return false;
+  }
+  return verify(secretOrList, _timestampedPayload(timestamp, rawBody), signature);
+}
+
 function verify(secretOrList, rawBody, signature) {
   const secrets = normalizeSecrets(secretOrList);
   if (secrets.length === 0 || typeof signature !== 'string' || !signature.trim()) return false;
@@ -90,7 +107,9 @@ module.exports = {
   ALLOWED_EVENT_TYPES,
   normalizeSecrets,
   sign,
+  signTimestamped,
   verify,
+  verifyTimestamped,
   verifyTimestamp,
   validateWebhookPayload
 };

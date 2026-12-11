@@ -59,7 +59,7 @@ sequenceDiagram
     R2->>DB: BEGIN; assert version & fence=2; commit DEBIT; COMMIT
 ```
 
-- **Idempotency & Client Isolation:** Replays with identical amounts return the existing saga idempotently; differing amounts return `conflict: AMOUNT_MISMATCH`. Under enforced auth, keys are scoped to `${clientId}::${idempotencyKey}` and cross-tenant saga access returns `403`.
+- **Idempotency & Client Isolation:** Replays with identical amounts return the existing saga idempotently; differing amounts return `conflict: AMOUNT_MISMATCH`. Under enforced auth, keys use collision-free encoding (`cid:<urlenc(clientId)>:<urlenc(idempotencyKey)>`) and cross-tenant saga access returns `403`.
 - **Stale Fencing:** Slow workers holding `fence < current` are rejected (`409 STALE_LEASE`) before modifying local state.
 - **No Claim of Exactly-Once Delivery:** HTTP requests and webhooks are at-least-once; **effectively-once financial effects** come from pre-call durable intents, provider uniqueness constraints, and reconciliation.
 
@@ -82,7 +82,7 @@ Full threat model in [`docs/security/threat-model.md`](docs/security/threat-mode
 - **Deny-by-default authentication (`src/security.js`):** Enabled automatically when `NODE_ENV=production` or `AUTH_MODE=enforced` (refuses `ALLOW_INSECURE_DEMO` / `AUTH_MODE=demo` in production). Supports SHA-256 constant-time lookup and live key rotation/revocation via `API_KEYS_FILE`.
 - **Scoped RBAC & Multi-Client Ownership:** Distinct permissions (`payments:write`, `payments:read`, `payments:read_all`, `payments:reconcile`, `payments:refund`, `reviews:decide`, `observability:read`, `admin:manage`, `demo:run`). Regular clients cannot view or mutate other tenants' sagas (`403`).
 - **Dangerous Controls Disabled by Default:** `/api/simulate`, `/api/benchmark`, `/api/evaluate`, and arbitrary fault-injection `scenario`/`faultPoint` parameters return `403` unless `ALLOW_DEMO_CONTROLS=true` AND caller holds `demo:run`.
-- **HTTP, Webhook & PG Hardening:** `64 KiB` JSON / `128 KiB` webhook limits, `415`/`405`/`414` enforcement, security headers, strict CORS allowlist, spoof-proof per-instance rate limiting (`TRUST_PROXY`), raw-byte HMAC rotation (`WEBHOOK_PREVIOUS_SECRET`), optional replay timestamp window, secret/URL scrubbing, and DML-only `saga_app` PG runtime user (`deploy/postgres-init-roles.sql`).
+- **HTTP, Webhook & PG Hardening:** `64 KiB` JSON / `128 KiB` webhook limits, `415`/`405`/`414` enforcement, security headers, strict CORS allowlist, spoof-proof per-instance rate limiting (`TRUST_PROXY`), raw-byte HMAC rotation (`WEBHOOK_PREVIOUS_SECRET`), cryptographically bound replay timestamp validation (`signTimestamped` / signed JSON timestamp), secret/URL scrubbing, and DML-only `saga_app` PG runtime user (`deploy/postgres-init-roles.sql`).
 
 ---
 
@@ -90,7 +90,7 @@ Full threat model in [`docs/security/threat-model.md`](docs/security/threat-mode
 
 | Verification Layer | Result & Scope | Reference |
 |---|---|---|
-| **Full Automated Suite (PG16)** | **447 / 447 passed**, `0` failed (`94.63%` lines, `82.54%` branch) | `npm run coverage` |
+| **Full Automated Suite (PG16)** | **447 / 447 passed**, `0` failed (`94.58%` lines, `82.56%` branch) | `npm run coverage` |
 | **Targeted PG Mutations** | **26 / 26 killed** in single batch run (`0` survived; targeted suite, not full AST mutation) | `npm run test:mutate` |
 | **Synthetic Domain & PG Campaigns** | Domain: `100k` intents, `10k` random failures, `25k` sequences / `161.8k` transitions (`0` violations); PG16: `2k` persisted intents (`0` violations) | [`s4-campaign-summary.json`](docs/benchmarks/s4-campaign-summary.json) |
 | **k6 Multi-Replica Benchmarks** *(Docker Desktop, `AUTH_MODE=enforced`, `saga_app`, `read_only`)* | Normal `10VU`: **`169 settled/s`** (`336.6 req/s`, `p95=63.3ms`); Refund `25VU`: **`111.4 refunds/s`** (`p95=151ms`); Sustained `60s`: **`155.7 settled/s`** (`9,341` payments); Replay `25VU`: **`1,241.8 req/s`** (`p95=41.3ms`); Retry storm `100VU`: **`1,339.2 req/s`** (`0` deadlocks). `26,501` sagas audited `oracle.ok: true` | [`s4-benchmark-summary.json`](docs/benchmarks/s4-benchmark-summary.json) |
@@ -132,7 +132,7 @@ docker compose down -v          # Clean teardown including volume
 ## 9. Known Limitations
 1. Single PostgreSQL primary in Compose; multi-region active-active failover is out of scope.
 2. Fixed-window rate limiting runs per replica + Nginx proxy without external Redis coordination.
-3. Hosted GitHub Actions workflow ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) is verified locally and **pending** remote CI execution upon push.
+3. Continuous integration in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) covers SQLite, PG16, security, coverage, mutations, audit, SBOM, and Docker builds; performance k6 benchmarks and live Compose chaos suites remain separate reproducible local/runner scripts.
 4. Provider side (`provider_sim.*`) models local durability boundaries rather than live PSP network SLAs or PCI DSS infrastructure.
 
 ---
